@@ -1,0 +1,11 @@
+User-agent: *
+Allow: /
+Allow: /confidentialite
+Allow: /conditions-generales
+
+Disallow: /api/
+Disallow: /uploads/
+Disallow: /admin/
+Disallow: /*?tab=compte
+
+Sitemap: https://ais-pre-l5omwnwee45oxoiog7cmlh-1019905571467.europe-west2.run.app/sitemap.xml

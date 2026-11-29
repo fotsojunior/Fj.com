@@ -1,0 +1,474 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private user profile and contact information isolated per owner.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "accountType": { "type": "string", "enum": ["client", "technician"] },
+        "avatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "phone", "city", "accountType", "avatarUrl", "createdAt", "updatedAt"]
+    },
+    "TechnicianProfile": {
+      "title": "TechnicianProfile",
+      "description": "Public directory profile for a technician with avatar, WhatsApp contact, and up to 3 photos.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "avatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "whatsappPhone": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "specialty": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "neighborhood": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "bio": { "type": "string", "minLength": 10, "maxLength": 500 },
+        "hourlyRateFcfa": { "type": "number" },
+        "experienceYears": { "type": "number" },
+        "rating": { "type": "number" },
+        "reviewCount": { "type": "number" },
+        "available": { "type": "boolean" },
+        "verified": { "type": "boolean" },
+        "mediaType": { "type": "string", "enum": ["none", "photos"] },
+        "mediaUrls": { "type": "array" },
+        "thumbnailUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "name", "avatarUrl", "whatsappPhone", "specialty", "city", "neighborhood", "bio",
+        "hourlyRateFcfa", "experienceYears", "rating", "reviewCount",
+        "available", "verified", "mediaType", "mediaUrls", "thumbnailUrl",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "Public field story with optional compressed photo or video (max 90s).",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "authorAvatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "caption": { "type": "string", "minLength": 4, "maxLength": 300 },
+        "accentColor": { "type": "string", "minLength": 3, "maxLength": 20 },
+        "mediaType": { "type": "string", "enum": ["text", "image", "video"] },
+        "mediaUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "thumbnailUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "durationSeconds": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "authorUid", "authorName", "authorAvatarUrl", "city", "category",
+        "title", "caption", "accentColor", "mediaType", "mediaUrl",
+        "thumbnailUrl", "durationSeconds", "createdAt"
+      ]
+    },
+    "ServiceRequest": {
+      "title": "ServiceRequest",
+      "description": "Booking or intervention request connecting a client and a technician.",
+      "type": "object",
+      "properties": {
+        "clientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "clientPhone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "technicianUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "technicianName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "neighborhood": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 10, "maxLength": 1000 },
+        "preferredDate": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "estimatedBudgetFcfa": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "in_progress", "completed", "cancelled"] },
+        "responseNote": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "clientUid", "clientName", "clientPhone", "technicianUid", "technicianName",
+        "category", "city", "neighborhood", "description", "preferredDate",
+        "estimatedBudgetFcfa", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "Follow": {
+      "title": "Follow",
+      "description": "Subscription linking a user to a technician or creator.",
+      "type": "object",
+      "properties": {
+        "followerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetTechId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "followerName": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "followerAvatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "targetAvatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerUid", "targetTechId", "targetName", "createdAt"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Client review on a technician profile.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "technicianId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "minLength": 4, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "authorName", "technicianId", "rating", "comment", "createdAt"]
+    },
+    "BoutiqueOrder": {
+      "title": "BoutiqueOrder",
+      "description": "Hardware/tools order placed by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "buyerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buyerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "buyerPhone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "deliveryAddress": { "type": "string", "minLength": 4, "maxLength": 200 },
+        "itemTitles": { "type": "array" },
+        "totalFcfa": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "delivered", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "buyerUid", "buyerName", "buyerPhone", "city", "deliveryAddress",
+        "itemTitles", "totalFcfa", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "CompanyQuote": {
+      "title": "CompanyQuote",
+      "description": "Quote request sent to a registered enterprise.",
+      "type": "object",
+      "properties": {
+        "clientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "clientPhone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "companyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "projectType": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "details": { "type": "string", "minLength": 10, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "reviewed", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "clientUid", "clientName", "clientPhone", "companyId", "companyName",
+        "city", "projectType", "details", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "Shop": {
+      "title": "Shop",
+      "description": "Multi-product merchant storefront with logo, WhatsApp contact, and owner avatar.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "ownerAvatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "whatsappPhone": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "description": { "type": "string", "minLength": 8, "maxLength": 400 },
+        "logoUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "accentColor": { "type": "string", "minLength": 3, "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "ownerName", "ownerAvatarUrl", "whatsappPhone", "name", "city",
+        "category", "description", "logoUrl", "accentColor", "createdAt", "updatedAt"
+      ]
+    },
+    "BoutiqueItem": {
+      "title": "BoutiqueItem",
+      "description": "Product belonging to a merchant shop with product photos and seller WhatsApp.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "ownerAvatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "whatsappPhone": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "shopLogoUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "brand": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "priceFcfa": { "type": "number" },
+        "stockCity": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "description": { "type": "string", "minLength": 8, "maxLength": 400 },
+        "imageUrls": { "type": "array" },
+        "accentColor": { "type": "string", "minLength": 3, "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "ownerName", "ownerAvatarUrl", "whatsappPhone", "shopId", "shopName",
+        "shopLogoUrl", "title", "category", "brand", "priceFcfa",
+        "stockCity", "description", "imageUrls", "accentColor", "createdAt"
+      ]
+    },
+    "VideoPostEntity": {
+      "title": "VideoPostEntity",
+      "description": "Public feed post: text post, demonstration video (max 60 s, 60 Mo), or photo gallery of site work / equipment (1 to 5 photos) with author avatar, WhatsApp, and engagement metrics.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "authorAvatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "whatsappPhone": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "duration": { "type": "string", "minLength": 2, "maxLength": 15 },
+        "durationSeconds": { "type": "number" },
+        "summary": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "steps": { "type": "array" },
+        "mediaType": { "type": "string", "enum": ["video", "photos", "text"] },
+        "postKind": { "type": "string", "enum": ["video", "chantier", "materiel", "text"] },
+        "photoUrls": { "type": "array" },
+        "videoUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "thumbnailUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "accentColor": { "type": "string", "minLength": 3, "maxLength": 20 },
+        "viewsCount": { "type": "number" },
+        "sharesCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "authorUid", "authorName", "authorAvatarUrl", "whatsappPhone", "title", "city", "category",
+        "duration", "durationSeconds", "summary", "steps", "videoUrl",
+        "thumbnailUrl", "accentColor", "createdAt"
+      ]
+    },
+    "VideoLike": {
+      "title": "VideoLike",
+      "description": "Like record linking an authenticated user to a video.",
+      "type": "object",
+      "properties": {
+        "videoId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["videoId", "userUid", "createdAt"]
+    },
+    "VideoComment": {
+      "title": "VideoComment",
+      "description": "Public comment on a demonstration video.",
+      "type": "object",
+      "properties": {
+        "videoId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "authorAvatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["videoId", "authorUid", "authorName", "authorAvatarUrl", "text", "createdAt"]
+    },
+    "CompanyListingEntity": {
+      "title": "CompanyListingEntity",
+      "description": "Partner enterprise with owner avatar, WhatsApp contact, and up to 3 photos.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "ownerAvatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "whatsappPhone": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "sector": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "neighborhood": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "teamSize": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "certifications": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 10, "maxLength": 500 },
+        "startingBudgetFcfa": { "type": "number" },
+        "mediaType": { "type": "string", "enum": ["none", "photos"] },
+        "mediaUrls": { "type": "array" },
+        "thumbnailUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "ownerName", "ownerAvatarUrl", "whatsappPhone", "name", "sector", "city",
+        "neighborhood", "teamSize", "certifications", "description",
+        "startingBudgetFcfa", "mediaType", "mediaUrls", "thumbnailUrl", "createdAt"
+      ]
+    },
+    "FjMessage": {
+      "title": "FjMessage",
+      "description": "Direct in-app discussion message between two FJ Cameroun users.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "senderAvatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "contextTitle": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderName", "senderAvatarUrl", "recipientUid", "recipientName", "contextTitle", "text", "createdAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "In-app notification alerting a user about a new message or service request response.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "senderAvatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "type": { "type": "string", "enum": ["message", "service_request", "service_response"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "contextTitle": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "relatedId": { "type": "string", "minLength": 0, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "recipientUid", "senderUid", "senderName", "senderAvatarUrl",
+        "type", "title", "body", "contextTitle", "relatedId", "read", "createdAt"
+      ]
+    },
+    "Favorite": {
+      "title": "Favorite",
+      "description": "Saved favorite technician profile bookmarked by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "technicianId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "technicianUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "technicianName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "specialty": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "neighborhood": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "hourlyRateFcfa": { "type": "number" },
+        "avatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "whatsappPhone": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userUid", "technicianId", "technicianUid", "technicianName",
+        "specialty", "city", "neighborhood", "hourlyRateFcfa",
+        "avatarUrl", "whatsappPhone", "createdAt"
+      ]
+    },
+    "UserUsage": {
+      "title": "UserUsage",
+      "description": "Real-time user presence and cumulative usage duration telemetry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "avatarUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "totalSeconds": { "type": "number" },
+        "todaySeconds": { "type": "number" },
+        "todayDateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "sessionCount": { "type": "number" },
+        "currentTab": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "deviceType": { "type": "string", "enum": ["mobile", "desktop"] },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "displayName", "email", "avatarUrl", "city",
+        "totalSeconds", "todaySeconds", "todayDateKey", "sessionCount",
+        "currentTab", "deviceType", "lastActiveAt", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user profiles isolated to the owner or admin."
+    },
+    "/technicians/{techId}": {
+      "schema": { "$ref": "#/entities/TechnicianProfile" },
+      "description": "Public directory of technicians across Cameroon."
+    },
+    "/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/Story" },
+      "description": "Public technician and community stories."
+    },
+    "/serviceRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ServiceRequest" },
+      "description": "Private intervention requests between clients and technicians."
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/Follow" },
+      "description": "User subscriptions to technicians."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Public client reviews for technicians."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/BoutiqueOrder" },
+      "description": "Private hardware orders placed in the Boutique."
+    },
+    "/quotes/{quoteId}": {
+      "schema": { "$ref": "#/entities/CompanyQuote" },
+      "description": "Private enterprise quote requests."
+    },
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/Shop" },
+      "description": "Public merchant storefronts."
+    },
+    "/boutiqueItems/{itemId}": {
+      "schema": { "$ref": "#/entities/BoutiqueItem" },
+      "description": "Public products inside merchant shops."
+    },
+    "/videos/{videoId}": {
+      "schema": { "$ref": "#/entities/VideoPostEntity" },
+      "description": "Public technician demonstration videos."
+    },
+    "/videoLikes/{likeId}": {
+      "schema": { "$ref": "#/entities/VideoLike" },
+      "description": "Public likes on demonstration videos."
+    },
+    "/videoComments/{commentId}": {
+      "schema": { "$ref": "#/entities/VideoComment" },
+      "description": "Public comments on demonstration videos."
+    },
+    "/companies/{companyId}": {
+      "schema": { "$ref": "#/entities/CompanyListingEntity" },
+      "description": "Public directory of partner enterprises."
+    },
+    "/fjMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/FjMessage" },
+      "description": "Private direct messages between FJ Cameroun members."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Private in-app alerts for new direct messages and service request updates/responses."
+    },
+    "/favorites/{favoriteId}": {
+      "schema": { "$ref": "#/entities/Favorite" },
+      "description": "Private saved favorite technicians per authenticated user."
+    },
+    "/userUsage/{userId}": {
+      "schema": { "$ref": "#/entities/UserUsage" },
+      "description": "Real-time user presence and cumulative active usage duration telemetry readable by owner or admin."
+    }
+  }
+}

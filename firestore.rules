@@ -1,0 +1,1002 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection test document
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    // --- Global Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isSafeMediaUrl(url) {
+      return url is string &&
+        url.size() <= 1000 &&
+        (url == '' || url.matches('^(/api/media/[a-f0-9-]+\\.(webp|jpg|png|webm|mp4)|https://.+)$'));
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'fotsojunior756@gmail.com';
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'phone', 'city', 'accountType', 'avatarUrl', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'city', 'accountType', 'avatarUrl', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
+        data.accountType in ['client', 'technician'] &&
+        isSafeMediaUrl(data.avatarUrl) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTechnicianProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'name', 'avatarUrl', 'whatsappPhone', 'specialty', 'city', 'neighborhood', 'bio',
+          'hourlyRateFcfa', 'experienceYears', 'rating', 'reviewCount',
+          'available', 'verified', 'mediaType', 'mediaUrls', 'thumbnailUrl',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'name', 'avatarUrl', 'whatsappPhone', 'specialty', 'city', 'neighborhood', 'bio',
+          'hourlyRateFcfa', 'experienceYears', 'rating', 'reviewCount',
+          'available', 'verified', 'mediaType', 'mediaUrls', 'thumbnailUrl',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        isSafeMediaUrl(data.avatarUrl) &&
+        data.whatsappPhone is string && data.whatsappPhone.size() <= 30 &&
+        data.specialty is string && data.specialty.size() >= 2 && data.specialty.size() <= 50 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
+        data.neighborhood is string && data.neighborhood.size() >= 2 && data.neighborhood.size() <= 80 &&
+        data.bio is string && data.bio.size() >= 10 && data.bio.size() <= 500 &&
+        data.hourlyRateFcfa is number && data.hourlyRateFcfa >= 0 && data.hourlyRateFcfa <= 5000000 &&
+        data.experienceYears is number && data.experienceYears >= 0 && data.experienceYears <= 70 &&
+        data.rating is number && data.rating >= 0 && data.rating <= 5 &&
+        data.reviewCount is number && data.reviewCount >= 0 && data.reviewCount <= 100000 &&
+        data.available is bool &&
+        data.verified is bool &&
+        data.mediaType in ['none', 'photos'] &&
+        data.mediaUrls is list &&
+        (
+          (data.mediaType == 'none' && data.mediaUrls.size() == 0) ||
+          (
+            data.mediaType == 'photos' &&
+            data.mediaUrls.size() >= 1 &&
+            data.mediaUrls.size() <= 3 &&
+            isSafeMediaUrl(data.mediaUrls[0]) && data.mediaUrls[0] != '' &&
+            (data.mediaUrls.size() < 2 || (isSafeMediaUrl(data.mediaUrls[1]) && data.mediaUrls[1] != '')) &&
+            (data.mediaUrls.size() < 3 || (isSafeMediaUrl(data.mediaUrls[2]) && data.mediaUrls[2] != ''))
+          )
+        ) &&
+        isSafeMediaUrl(data.thumbnailUrl) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStory(data) {
+      return data.keys().hasAll([
+          'authorUid', 'authorName', 'authorAvatarUrl', 'city', 'category',
+          'title', 'caption', 'accentColor', 'mediaType', 'mediaUrl',
+          'thumbnailUrl', 'durationSeconds', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'authorUid', 'authorName', 'authorAvatarUrl', 'city', 'category',
+          'title', 'caption', 'accentColor', 'mediaType', 'mediaUrl',
+          'thumbnailUrl', 'durationSeconds', 'createdAt'
+        ]) &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+        isSafeMediaUrl(data.authorAvatarUrl) &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 50 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 100 &&
+        data.caption is string && data.caption.size() >= 4 && data.caption.size() <= 300 &&
+        data.accentColor is string && data.accentColor.size() >= 3 && data.accentColor.size() <= 20 &&
+        data.mediaType in ['text', 'image', 'video'] &&
+        isSafeMediaUrl(data.mediaUrl) &&
+        isSafeMediaUrl(data.thumbnailUrl) &&
+        data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 90 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidServiceRequest(data) {
+      return data.keys().hasAll([
+          'clientUid', 'clientName', 'clientPhone', 'technicianUid', 'technicianName',
+          'category', 'city', 'neighborhood', 'description', 'preferredDate',
+          'estimatedBudgetFcfa', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'clientUid', 'clientName', 'clientPhone', 'technicianUid', 'technicianName',
+          'category', 'city', 'neighborhood', 'description', 'preferredDate',
+          'estimatedBudgetFcfa', 'status', 'responseNote', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.clientUid) &&
+        data.clientName is string && data.clientName.size() >= 2 && data.clientName.size() <= 80 &&
+        data.clientPhone is string && data.clientPhone.size() >= 6 && data.clientPhone.size() <= 30 &&
+        isValidId(data.technicianUid) &&
+        data.technicianName is string && data.technicianName.size() >= 2 && data.technicianName.size() <= 80 &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 50 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
+        data.neighborhood is string && data.neighborhood.size() >= 2 && data.neighborhood.size() <= 80 &&
+        data.description is string && data.description.size() >= 10 && data.description.size() <= 1000 &&
+        data.preferredDate is string && data.preferredDate.size() >= 2 && data.preferredDate.size() <= 40 &&
+        data.estimatedBudgetFcfa is number && data.estimatedBudgetFcfa >= 0 && data.estimatedBudgetFcfa <= 50000000 &&
+        data.status in ['pending', 'accepted', 'in_progress', 'completed', 'cancelled'] &&
+        (!('responseNote' in data) || (data.responseNote is string && data.responseNote.size() <= 400)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFollow(data) {
+      return data.keys().hasAll(['followerUid', 'targetTechId', 'targetName', 'createdAt']) &&
+        data.keys().hasOnly([
+          'followerUid', 'targetTechId', 'targetName',
+          'followerName', 'followerAvatarUrl', 'targetAvatarUrl', 'createdAt'
+        ]) &&
+        isValidId(data.followerUid) &&
+        isValidId(data.targetTechId) &&
+        data.targetName is string && data.targetName.size() >= 2 && data.targetName.size() <= 80 &&
+        (!('followerName' in data) || (data.followerName is string && data.followerName.size() <= 80)) &&
+        (!('followerAvatarUrl' in data) || isSafeMediaUrl(data.followerAvatarUrl)) &&
+        (!('targetAvatarUrl' in data) || isSafeMediaUrl(data.targetAvatarUrl)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['authorUid', 'authorName', 'technicianId', 'rating', 'comment', 'createdAt']) &&
+        data.keys().hasOnly(['authorUid', 'authorName', 'technicianId', 'rating', 'comment', 'createdAt']) &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+        isValidId(data.technicianId) &&
+        data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+        data.comment is string && data.comment.size() >= 4 && data.comment.size() <= 400 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBoutiqueOrder(data) {
+      return data.keys().hasAll([
+          'buyerUid', 'buyerName', 'buyerPhone', 'city', 'deliveryAddress',
+          'itemTitles', 'totalFcfa', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'buyerUid', 'buyerName', 'buyerPhone', 'city', 'deliveryAddress',
+          'itemTitles', 'totalFcfa', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.buyerUid) &&
+        data.buyerName is string && data.buyerName.size() >= 2 && data.buyerName.size() <= 80 &&
+        data.buyerPhone is string && data.buyerPhone.size() >= 6 && data.buyerPhone.size() <= 30 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
+        data.deliveryAddress is string && data.deliveryAddress.size() >= 4 && data.deliveryAddress.size() <= 200 &&
+        data.itemTitles is list && data.itemTitles.size() >= 1 && data.itemTitles.size() <= 20 &&
+        data.itemTitles[0] is string &&
+        data.totalFcfa is number && data.totalFcfa >= 0 && data.totalFcfa <= 100000000 &&
+        data.status in ['pending', 'confirmed', 'delivered', 'cancelled'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCompanyQuote(data) {
+      return data.keys().hasAll([
+          'clientUid', 'clientName', 'clientPhone', 'companyId', 'companyName',
+          'city', 'projectType', 'details', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'clientUid', 'clientName', 'clientPhone', 'companyId', 'companyName',
+          'city', 'projectType', 'details', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.clientUid) &&
+        data.clientName is string && data.clientName.size() >= 2 && data.clientName.size() <= 80 &&
+        data.clientPhone is string && data.clientPhone.size() >= 6 && data.clientPhone.size() <= 30 &&
+        isValidId(data.companyId) &&
+        data.companyName is string && data.companyName.size() >= 2 && data.companyName.size() <= 100 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
+        data.projectType is string && data.projectType.size() >= 2 && data.projectType.size() <= 80 &&
+        data.details is string && data.details.size() >= 10 && data.details.size() <= 1000 &&
+        data.status in ['pending', 'reviewed', 'closed'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidShop(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'ownerName', 'ownerAvatarUrl', 'whatsappPhone', 'name', 'city',
+          'category', 'description', 'logoUrl', 'accentColor', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'ownerName', 'ownerAvatarUrl', 'whatsappPhone', 'name', 'city',
+          'category', 'description', 'logoUrl', 'accentColor', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 80 &&
+        isSafeMediaUrl(data.ownerAvatarUrl) &&
+        data.whatsappPhone is string && data.whatsappPhone.size() <= 30 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 50 &&
+        data.description is string && data.description.size() >= 8 && data.description.size() <= 400 &&
+        isSafeMediaUrl(data.logoUrl) &&
+        data.accentColor is string && data.accentColor.size() >= 3 && data.accentColor.size() <= 20 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBoutiqueItem(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'ownerName', 'ownerAvatarUrl', 'whatsappPhone', 'shopId', 'shopName',
+          'shopLogoUrl', 'title', 'category', 'brand', 'priceFcfa',
+          'stockCity', 'description', 'imageUrls', 'accentColor', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'ownerName', 'ownerAvatarUrl', 'whatsappPhone', 'shopId', 'shopName',
+          'shopLogoUrl', 'title', 'category', 'brand', 'priceFcfa',
+          'stockCity', 'description', 'imageUrls', 'accentColor', 'createdAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 80 &&
+        isSafeMediaUrl(data.ownerAvatarUrl) &&
+        data.whatsappPhone is string && data.whatsappPhone.size() <= 30 &&
+        isValidId(data.shopId) &&
+        data.shopName is string && data.shopName.size() >= 2 && data.shopName.size() <= 80 &&
+        isSafeMediaUrl(data.shopLogoUrl) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 100 &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 50 &&
+        data.brand is string && data.brand.size() >= 2 && data.brand.size() <= 60 &&
+        data.priceFcfa is number && data.priceFcfa >= 0 && data.priceFcfa <= 100000000 &&
+        data.stockCity is string && data.stockCity.size() >= 2 && data.stockCity.size() <= 60 &&
+        data.description is string && data.description.size() >= 8 && data.description.size() <= 400 &&
+        data.imageUrls is list && data.imageUrls.size() <= 4 &&
+        (data.imageUrls.size() == 0 || (isSafeMediaUrl(data.imageUrls[0]) && data.imageUrls[0] != '')) &&
+        (data.imageUrls.size() < 2 || (isSafeMediaUrl(data.imageUrls[1]) && data.imageUrls[1] != '')) &&
+        (data.imageUrls.size() < 3 || (isSafeMediaUrl(data.imageUrls[2]) && data.imageUrls[2] != '')) &&
+        (data.imageUrls.size() < 4 || (isSafeMediaUrl(data.imageUrls[3]) && data.imageUrls[3] != '')) &&
+        data.accentColor is string && data.accentColor.size() >= 3 && data.accentColor.size() <= 20 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidVideoPost(data) {
+      return data.keys().hasAll([
+          'authorUid', 'authorName', 'authorAvatarUrl', 'whatsappPhone', 'title', 'city', 'category',
+          'duration', 'durationSeconds', 'summary', 'steps', 'videoUrl',
+          'thumbnailUrl', 'accentColor', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'authorUid', 'authorName', 'authorAvatarUrl', 'whatsappPhone', 'title', 'city', 'category',
+          'duration', 'durationSeconds', 'summary', 'steps', 'mediaType', 'postKind', 'photoUrls',
+          'videoUrl', 'thumbnailUrl', 'accentColor', 'viewsCount', 'sharesCount', 'createdAt'
+        ]) &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+        isSafeMediaUrl(data.authorAvatarUrl) &&
+        data.whatsappPhone is string && data.whatsappPhone.size() <= 30 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 50 &&
+        data.duration is string && data.duration.size() >= 2 && data.duration.size() <= 15 &&
+        data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 1800 &&
+        data.summary is string && data.summary.size() <= 1500 &&
+        data.steps is list && data.steps.size() <= 6 &&
+        (data.steps.size() == 0 || (data.steps[0] is string && data.steps[0].size() <= 160)) &&
+        (data.steps.size() < 2 || (data.steps[1] is string && data.steps[1].size() <= 160)) &&
+        (data.steps.size() < 3 || (data.steps[2] is string && data.steps[2].size() <= 160)) &&
+        (data.steps.size() < 4 || (data.steps[3] is string && data.steps[3].size() <= 160)) &&
+        (data.steps.size() < 5 || (data.steps[4] is string && data.steps[4].size() <= 160)) &&
+        (data.steps.size() < 6 || (data.steps[5] is string && data.steps[5].size() <= 160)) &&
+        (!('mediaType' in data) || data.mediaType in ['video', 'photos', 'text']) &&
+        (!('postKind' in data) || data.postKind in ['video', 'chantier', 'materiel', 'text']) &&
+        (!('photoUrls' in data) || (
+          data.photoUrls is list &&
+          data.photoUrls.size() <= 5 &&
+          (data.photoUrls.size() == 0 || (isSafeMediaUrl(data.photoUrls[0]) && data.photoUrls[0] != '')) &&
+          (data.photoUrls.size() < 2 || (isSafeMediaUrl(data.photoUrls[1]) && data.photoUrls[1] != '')) &&
+          (data.photoUrls.size() < 3 || (isSafeMediaUrl(data.photoUrls[2]) && data.photoUrls[2] != '')) &&
+          (data.photoUrls.size() < 4 || (isSafeMediaUrl(data.photoUrls[3]) && data.photoUrls[3] != '')) &&
+          (data.photoUrls.size() < 5 || (isSafeMediaUrl(data.photoUrls[4]) && data.photoUrls[4] != ''))
+        )) &&
+        isSafeMediaUrl(data.videoUrl) &&
+        isSafeMediaUrl(data.thumbnailUrl) &&
+        data.accentColor is string && data.accentColor.size() >= 3 && data.accentColor.size() <= 20 &&
+        (!('viewsCount' in data) || (data.viewsCount is number && data.viewsCount >= 0 && data.viewsCount <= 100000000)) &&
+        (!('sharesCount' in data) || (data.sharesCount is number && data.sharesCount >= 0 && data.sharesCount <= 100000000)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidVideoLike(data) {
+      return data.keys().hasAll(['videoId', 'userUid', 'createdAt']) &&
+        data.keys().hasOnly(['videoId', 'userUid', 'createdAt']) &&
+        isValidId(data.videoId) &&
+        isValidId(data.userUid) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidVideoComment(data) {
+      return data.keys().hasAll(['videoId', 'authorUid', 'authorName', 'authorAvatarUrl', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['videoId', 'authorUid', 'authorName', 'authorAvatarUrl', 'text', 'createdAt']) &&
+        isValidId(data.videoId) &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+        isSafeMediaUrl(data.authorAvatarUrl) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 400 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCompanyListing(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'ownerName', 'ownerAvatarUrl', 'whatsappPhone', 'name', 'sector', 'city',
+          'neighborhood', 'teamSize', 'certifications', 'description',
+          'startingBudgetFcfa', 'mediaType', 'mediaUrls', 'thumbnailUrl', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'ownerName', 'ownerAvatarUrl', 'whatsappPhone', 'name', 'sector', 'city',
+          'neighborhood', 'teamSize', 'certifications', 'description',
+          'startingBudgetFcfa', 'mediaType', 'mediaUrls', 'thumbnailUrl', 'createdAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 80 &&
+        isSafeMediaUrl(data.ownerAvatarUrl) &&
+        data.whatsappPhone is string && data.whatsappPhone.size() <= 30 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.sector is string && data.sector.size() >= 2 && data.sector.size() <= 80 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
+        data.neighborhood is string && data.neighborhood.size() >= 2 && data.neighborhood.size() <= 80 &&
+        data.teamSize is string && data.teamSize.size() >= 2 && data.teamSize.size() <= 60 &&
+        data.certifications is string && data.certifications.size() >= 2 && data.certifications.size() <= 120 &&
+        data.description is string && data.description.size() >= 10 && data.description.size() <= 500 &&
+        data.startingBudgetFcfa is number && data.startingBudgetFcfa >= 0 && data.startingBudgetFcfa <= 500000000 &&
+        data.mediaType in ['none', 'photos'] &&
+        data.mediaUrls is list &&
+        (
+          (data.mediaType == 'none' && data.mediaUrls.size() == 0) ||
+          (
+            data.mediaType == 'photos' &&
+            data.mediaUrls.size() >= 1 &&
+            data.mediaUrls.size() <= 3 &&
+            isSafeMediaUrl(data.mediaUrls[0]) && data.mediaUrls[0] != '' &&
+            (data.mediaUrls.size() < 2 || (isSafeMediaUrl(data.mediaUrls[1]) && data.mediaUrls[1] != '')) &&
+            (data.mediaUrls.size() < 3 || (isSafeMediaUrl(data.mediaUrls[2]) && data.mediaUrls[2] != ''))
+          )
+        ) &&
+        isSafeMediaUrl(data.thumbnailUrl) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFjMessage(data) {
+      return data.keys().hasAll([
+          'senderUid', 'senderName', 'senderAvatarUrl', 'recipientUid',
+          'recipientName', 'contextTitle', 'text', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'senderUid', 'senderName', 'senderAvatarUrl', 'recipientUid',
+          'recipientName', 'contextTitle', 'text', 'createdAt'
+        ]) &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 80 &&
+        isSafeMediaUrl(data.senderAvatarUrl) &&
+        isValidId(data.recipientUid) &&
+        data.recipientName is string && data.recipientName.size() >= 2 && data.recipientName.size() <= 80 &&
+        data.contextTitle is string && data.contextTitle.size() <= 120 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 800 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'recipientUid', 'senderUid', 'senderName', 'senderAvatarUrl',
+          'type', 'title', 'body', 'contextTitle', 'relatedId', 'read', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'recipientUid', 'senderUid', 'senderName', 'senderAvatarUrl',
+          'type', 'title', 'body', 'contextTitle', 'relatedId', 'read', 'createdAt'
+        ]) &&
+        isValidId(data.recipientUid) &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 80 &&
+        isSafeMediaUrl(data.senderAvatarUrl) &&
+        data.type in ['message', 'service_request', 'service_response'] &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 300 &&
+        data.contextTitle is string && data.contextTitle.size() <= 120 &&
+        isValidId(data.relatedId) &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNotificationRelation(data) {
+      return (
+        data.type == 'message' &&
+        existsAfter(/databases/$(database)/documents/fjMessages/$(data.relatedId)) &&
+        getAfter(/databases/$(database)/documents/fjMessages/$(data.relatedId)).data.senderUid == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/fjMessages/$(data.relatedId)).data.recipientUid == data.recipientUid
+      ) || (
+        data.type in ['service_request', 'service_response'] &&
+        existsAfter(/databases/$(database)/documents/serviceRequests/$(data.relatedId)) && (
+          (
+            getAfter(/databases/$(database)/documents/serviceRequests/$(data.relatedId)).data.clientUid == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/serviceRequests/$(data.relatedId)).data.technicianUid == data.recipientUid
+          ) || (
+            getAfter(/databases/$(database)/documents/serviceRequests/$(data.relatedId)).data.technicianUid == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/serviceRequests/$(data.relatedId)).data.clientUid == data.recipientUid
+          )
+        )
+      );
+    }
+
+    function isValidFavorite(data) {
+      return data.keys().hasAll([
+          'userUid', 'technicianId', 'technicianUid', 'technicianName',
+          'specialty', 'city', 'neighborhood', 'hourlyRateFcfa',
+          'avatarUrl', 'whatsappPhone', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userUid', 'technicianId', 'technicianUid', 'technicianName',
+          'specialty', 'city', 'neighborhood', 'hourlyRateFcfa',
+          'avatarUrl', 'whatsappPhone', 'createdAt'
+        ]) &&
+        isValidId(data.userUid) &&
+        isValidId(data.technicianId) &&
+        isValidId(data.technicianUid) &&
+        data.technicianName is string && data.technicianName.size() >= 2 && data.technicianName.size() <= 80 &&
+        data.specialty is string && data.specialty.size() >= 2 && data.specialty.size() <= 50 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
+        data.neighborhood is string && data.neighborhood.size() <= 80 &&
+        data.hourlyRateFcfa is number && data.hourlyRateFcfa >= 0 && data.hourlyRateFcfa <= 5000000 &&
+        isSafeMediaUrl(data.avatarUrl) &&
+        data.whatsappPhone is string && data.whatsappPhone.size() <= 30 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserUsage(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'avatarUrl', 'city',
+          'totalSeconds', 'todaySeconds', 'todayDateKey', 'sessionCount',
+          'currentTab', 'deviceType', 'lastActiveAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'avatarUrl', 'city',
+          'totalSeconds', 'todaySeconds', 'todayDateKey', 'sessionCount',
+          'currentTab', 'deviceType', 'lastActiveAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        isSafeMediaUrl(data.avatarUrl) &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 50 &&
+        data.totalSeconds is number && data.totalSeconds >= 0 && data.totalSeconds <= 100000000 &&
+        data.todaySeconds is number && data.todaySeconds >= 0 && data.todaySeconds <= 86400 &&
+        data.todayDateKey is string && data.todayDateKey.size() == 10 && data.todayDateKey.matches('^20[0-9]{2}-[01][0-9]-[0-3][0-9]$') &&
+        data.sessionCount is number && data.sessionCount >= 1 && data.sessionCount <= 1000000 &&
+        data.currentTab is string && data.currentTab.size() >= 2 && data.currentTab.size() <= 40 &&
+        data.deviceType in ['mobile', 'desktop'] &&
+        data.lastActiveAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Private User Accounts
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserAccount(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserAccount(incoming()) && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().uid == existing().uid &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'city', 'accountType', 'avatarUrl', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // 2. Public Technician Directory
+    match /technicians/{techId} {
+      allow get: if isValidId(techId);
+      allow list: if true;
+      allow create: if isVerifiedUser() &&
+        isValidId(techId) &&
+        isValidTechnicianProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            techId == request.auth.uid &&
+            incoming().uid == request.auth.uid &&
+            incoming().verified == false &&
+            incoming().rating == 5 &&
+            incoming().reviewCount == 0
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(techId) &&
+        isValidTechnicianProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            techId == request.auth.uid &&
+            incoming().verified == existing().verified &&
+            incoming().rating == existing().rating &&
+            incoming().reviewCount == existing().reviewCount &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'avatarUrl', 'whatsappPhone', 'specialty', 'city', 'neighborhood', 'bio',
+              'hourlyRateFcfa', 'experienceYears', 'available',
+              'mediaType', 'mediaUrls', 'thumbnailUrl', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(techId) && isAdmin();
+    }
+
+    // 3. Public Field Stories ("Histoires")
+    match /stories/{storyId} {
+      allow get: if isValidId(storyId);
+      allow list: if true;
+      allow create: if isVerifiedUser() &&
+        isValidId(storyId) &&
+        isValidStory(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(storyId) && (
+        existing().authorUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    // 4. Service Requests
+    match /serviceRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        existing().clientUid == request.auth.uid ||
+        existing().technicianUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.clientUid == request.auth.uid ||
+        resource.data.technicianUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidServiceRequest(incoming()) &&
+        incoming().clientUid == request.auth.uid &&
+        incoming().technicianUid != request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidServiceRequest(incoming()) &&
+        incoming().clientUid == existing().clientUid &&
+        incoming().technicianUid == existing().technicianUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            !(existing().status in ['completed', 'cancelled']) && (
+              (
+                existing().clientUid == request.auth.uid &&
+                existing().status == 'pending' &&
+                incoming().status == 'cancelled' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              ) ||
+              (
+                existing().technicianUid == request.auth.uid && (
+                  (
+                    (
+                      (existing().status == 'pending' && incoming().status in ['accepted', 'cancelled']) ||
+                      (existing().status == 'accepted' && incoming().status in ['in_progress', 'completed']) ||
+                      (existing().status == 'in_progress' && incoming().status == 'completed')
+                    ) &&
+                    (
+                      incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responseNote', 'updatedAt'])
+                    )
+                  ) || (
+                    incoming().status == existing().status &&
+                    incoming().diff(existing()).affectedKeys().hasOnly(['responseNote', 'updatedAt'])
+                  )
+                )
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    // 5. Follows / Abonnements
+    match /follows/{followId} {
+      allow get: if isSignedIn() && isValidId(followId) && (
+        existing().followerUid == request.auth.uid ||
+        existing().targetTechId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.followerUid == request.auth.uid ||
+        resource.data.targetTechId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(followId) &&
+        isValidFollow(incoming()) &&
+        incoming().followerUid == request.auth.uid &&
+        incoming().targetTechId != request.auth.uid &&
+        followId == request.auth.uid + '_' + incoming().targetTechId &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(followId) && existing().followerUid == request.auth.uid;
+    }
+
+    // 6. Public Technician Reviews
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if true;
+      allow create: if isVerifiedUser() &&
+        isValidId(reviewId) &&
+        isValidReview(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().authorUid != incoming().technicianId &&
+        exists(/databases/$(database)/documents/technicians/$(incoming().technicianId)) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(reviewId) && (
+        existing().authorUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    // 7. Boutique Orders
+    match /orders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && (
+        existing().buyerUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.buyerUid == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(orderId) &&
+        isValidBoutiqueOrder(incoming()) &&
+        incoming().buyerUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(orderId) &&
+        isValidBoutiqueOrder(incoming()) &&
+        incoming().buyerUid == existing().buyerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().buyerUid == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().status == 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // 8. Enterprise Quote Requests
+    match /quotes/{quoteId} {
+      allow get: if isSignedIn() && isValidId(quoteId) && (
+        existing().clientUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.clientUid == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(quoteId) &&
+        isValidCompanyQuote(incoming()) &&
+        incoming().clientUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(quoteId) &&
+        isValidCompanyQuote(incoming()) &&
+        incoming().clientUid == existing().clientUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && isAdmin();
+      allow delete: if isValidId(quoteId) && isAdmin();
+    }
+
+    // 9. Public Merchant Shops
+    match /shops/{shopId} {
+      allow get: if isValidId(shopId);
+      allow list: if true;
+      allow create: if isVerifiedUser() &&
+        isValidId(shopId) &&
+        isValidShop(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(shopId) &&
+        isValidShop(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName', 'ownerAvatarUrl', 'whatsappPhone', 'name', 'city', 'category',
+              'description', 'logoUrl', 'accentColor', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(shopId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    // 10. Public Boutique Items
+    match /boutiqueItems/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if true;
+      allow create: if isVerifiedUser() &&
+        isValidId(itemId) &&
+        isValidBoutiqueItem(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        exists(/databases/$(database)/documents/shops/$(incoming().shopId)) &&
+        get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(itemId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    // 11. Public Feed Posts (text, videos max 60 s / 60 Mo, OR 1 to 5 chantier/materiel photos)
+    match /videos/{videoId} {
+      allow get: if isValidId(videoId);
+      allow list: if true;
+      allow create: if isVerifiedUser() &&
+        isValidId(videoId) &&
+        isValidVideoPost(incoming()) &&
+        incoming().authorUid == request.auth.uid && (
+          (
+            (!('mediaType' in incoming()) || incoming().mediaType == 'video') &&
+            incoming().videoUrl != '' &&
+            incoming().durationSeconds <= 60
+          ) || (
+            incoming().mediaType == 'photos' &&
+            'photoUrls' in incoming() &&
+            incoming().photoUrls.size() >= 1 &&
+            incoming().photoUrls.size() <= 5 &&
+            incoming().videoUrl == '' &&
+            incoming().durationSeconds == 0
+          ) || (
+            incoming().mediaType == 'text' &&
+            incoming().videoUrl == '' &&
+            incoming().thumbnailUrl == '' &&
+            (!('photoUrls' in incoming()) || incoming().photoUrls.size() == 0) &&
+            incoming().durationSeconds == 0 &&
+            incoming().summary.size() >= 2
+          )
+        ) &&
+        (!('viewsCount' in incoming()) || incoming().viewsCount == 0) &&
+        (!('sharesCount' in incoming()) || incoming().sharesCount == 0) &&
+        incoming().createdAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(videoId) &&
+        isValidVideoPost(incoming()) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt && (
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount']) &&
+            incoming().viewsCount == (('viewsCount' in existing()) ? existing().viewsCount + 1 : 1)
+          ) || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['sharesCount']) &&
+            incoming().sharesCount == (('sharesCount' in existing()) ? existing().sharesCount + 1 : 1)
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(videoId) && (
+        existing().authorUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    // 11b. Public Video Likes
+    match /videoLikes/{likeId} {
+      allow get: if isValidId(likeId);
+      allow list: if true;
+      allow create: if isVerifiedUser() &&
+        isValidId(likeId) &&
+        isValidVideoLike(incoming()) &&
+        incoming().userUid == request.auth.uid &&
+        likeId == incoming().videoId + '_' + request.auth.uid &&
+        exists(/databases/$(database)/documents/videos/$(incoming().videoId)) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(likeId) && existing().userUid == request.auth.uid;
+    }
+
+    // 12. Public Video Comments
+    match /videoComments/{commentId} {
+      allow get: if isValidId(commentId);
+      allow list: if true;
+      allow create: if isVerifiedUser() &&
+        isValidId(commentId) &&
+        isValidVideoComment(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        exists(/databases/$(database)/documents/videos/$(incoming().videoId)) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(commentId) && (
+        existing().authorUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    // 13. Public Partner Companies
+    match /companies/{companyId} {
+      allow get: if isValidId(companyId);
+      allow list: if true;
+      allow create: if isVerifiedUser() &&
+        isValidId(companyId) &&
+        isValidCompanyListing(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(companyId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    // 14. Private Direct FJ Messages
+    match /fjMessages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && (
+        existing().senderUid == request.auth.uid ||
+        existing().recipientUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.senderUid == request.auth.uid ||
+        resource.data.recipientUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(messageId) &&
+        isValidFjMessage(incoming()) &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().recipientUid != request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(messageId) && (
+        existing().senderUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    // 15. Private In-App Notifications
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && (
+        existing().recipientUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.recipientUid == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().recipientUid != request.auth.uid &&
+        incoming().read == false &&
+        incoming().createdAt == request.time &&
+        isValidNotificationRelation(incoming());
+      allow update: if isVerifiedUser() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().recipientUid == existing().recipientUid &&
+        incoming().senderUid == existing().senderUid &&
+        incoming().type == existing().type &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() || (
+            existing().recipientUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['read']) &&
+            incoming().read is bool
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(notificationId) && (
+        existing().recipientUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    // 16. Private Saved Technician Favorites
+    match /favorites/{favoriteId} {
+      allow get: if isSignedIn() && isValidId(favoriteId) && (
+        existing().userUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userUid == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(favoriteId) &&
+        isValidFavorite(incoming()) &&
+        incoming().userUid == request.auth.uid &&
+        incoming().technicianUid != request.auth.uid &&
+        favoriteId == request.auth.uid + '_' + incoming().technicianUid &&
+        exists(/databases/$(database)/documents/technicians/$(incoming().technicianId)) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(favoriteId) && (
+        existing().userUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    // 17. Real-Time User Usage & Presence Telemetry
+    match /userUsage/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserUsage(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().totalSeconds <= 3600 &&
+        incoming().todaySeconds <= 3600 &&
+        incoming().sessionCount == 1 &&
+        incoming().lastActiveAt == request.time &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserUsage(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().lastActiveAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().totalSeconds >= existing().totalSeconds &&
+            incoming().sessionCount >= existing().sessionCount &&
+            incoming().sessionCount <= existing().sessionCount + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'email', 'avatarUrl', 'city',
+              'totalSeconds', 'todaySeconds', 'todayDateKey', 'sessionCount',
+              'currentTab', 'deviceType', 'lastActiveAt', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+  }
+}

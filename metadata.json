@@ -1,0 +1,6 @@
+{
+  "name": "FJ Cameroun",
+  "description": "Plateforme professionnelle de mise en relation entre techniciens vérifiés et clients partout au Cameroun.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
