@@ -2,10 +2,43 @@ import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
 import { auth, storage } from './firebase';
 import { buildMediaDownloadHref } from './url';
 
-export const MAX_VIDEO_INPUT_BYTES = 60 * 1024 * 1024; // 60 Mo max
+export const MAX_VIDEO_OUTPUT_BYTES = 20 * 1024 * 1024; // 20 Mo max après découpe/compression
+export const MAX_VIDEO_INPUT_BYTES = 35 * 1024 * 1024; // 35 Mo seuil d'entrée standard
+export const MAX_VIDEO_RAW_INPUT_BYTES = 200 * 1024 * 1024; // 200 Mo max brut avant découpe/compression auto
 export const MAX_AUDIO_INPUT_BYTES = 30 * 1024 * 1024; // 30 Mo max
-export const MAX_VIDEO_DURATION_SECONDS = 60; // 60 secondes max
+export const MAX_VIDEO_DURATION_SECONDS = 30; // 30 secondes max
 export const MAX_VIDEO_HEIGHT = 720; // 720p max
+export const TARGET_VIDEO_FPS = 24; // 24 fps max
+export const TARGET_VIDEO_BITRATE_BPS = 1_500_000; // ~1.5 Mbps
+
+let activeMediaUploadCount = 0;
+const activeUploadListeners = new Set<(count: number) => void>();
+
+function notifyActiveUploadListeners(): void {
+  for (const listener of activeUploadListeners) {
+    listener(activeMediaUploadCount);
+  }
+}
+
+export function trackActiveMediaUploadStart(): () => void {
+  activeMediaUploadCount += 1;
+  notifyActiveUploadListeners();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeMediaUploadCount = Math.max(0, activeMediaUploadCount - 1);
+    notifyActiveUploadListeners();
+  };
+}
+
+export function subscribeActiveMediaUploads(listener: (count: number) => void): () => void {
+  activeUploadListeners.add(listener);
+  listener(activeMediaUploadCount);
+  return () => {
+    activeUploadListeners.delete(listener);
+  };
+}
 
 export interface CompressedImageResult {
   blob: Blob;
@@ -33,6 +66,9 @@ export interface PreparedVideoResult {
   thumbnailMimeType: string;
   durationSeconds: number;
   durationLabel: string;
+  originalDurationSeconds?: number;
+  maxDurationSeconds?: number;
+  wasTrimmed?: boolean;
   width: number;
   height: number;
   originalSizeBytes: number;
@@ -234,7 +270,7 @@ async function createFallbackVideoThumbnailBlob(): Promise<Blob> {
     ctx.closePath();
     ctx.fill();
   }
-  return canvasToBlob(canvas, 'image/webp', 0.72);
+  return canvasToBlob(canvas, 'image/jpeg', 0.76);
 }
 
 async function extractVideoMetadataAndThumb(file: File): Promise<{
@@ -312,7 +348,10 @@ async function extractVideoMetadataAndThumb(file: File): Promise<{
       if (ctx) {
         ctx.drawImage(video, 0, 0, cw, ch);
       }
-      thumbnailBlob = await canvasToBlob(canvas, 'image/webp', 0.72);
+      thumbnailBlob = await canvasToBlob(canvas, 'image/jpeg', 0.76);
+      if (thumbnailBlob.size > 110 * 1024) {
+        thumbnailBlob = await canvasToBlob(canvas, 'image/jpeg', 0.6);
+      }
     } else {
       thumbnailBlob = await createFallbackVideoThumbnailBlob();
     }
@@ -363,9 +402,9 @@ export async function inspectAndPrepareVideo(
     throw new Error('Ce fichier vidéo est vide.');
   }
 
-  if (file.size > MAX_VIDEO_INPUT_BYTES) {
+  if (file.size > MAX_VIDEO_RAW_INPUT_BYTES) {
     throw new Error(
-      `Cette vidéo pèse ${formatFileSize(file.size)}, ce qui dépasse la limite maximale de 60 Mo.`
+      `Cette vidéo pèse ${formatFileSize(file.size)}, ce qui dépasse la limite brute maximale de 200 Mo.`
     );
   }
 
@@ -381,9 +420,20 @@ export async function inspectAndPrepareVideo(
     needsServerProbe,
   } = await extractVideoMetadataAndThumb(file);
 
-  if (durationSeconds > effectiveMaxDuration + 0.9) {
-    throw new Error(
-      `Cette vidéo dure ${formatDurationLabel(durationSeconds)}, ce qui dépasse la durée maximale autorisée de ${effectiveMaxDuration} s.`
+  const needsTrim = durationSeconds > effectiveMaxDuration + 0.1;
+  const needsWeightReduction = file.size > MAX_VIDEO_OUTPUT_BYTES;
+
+  if (needsTrim && needsWeightReduction) {
+    onStatus?.(
+      `Vidéo (${formatDurationLabel(durationSeconds)} · ${formatFileSize(file.size)}) → découpe auto à ${effectiveMaxDuration} s & ≤ 20 Mo...`
+    );
+  } else if (needsTrim) {
+    onStatus?.(
+      `Vidéo de ${formatDurationLabel(durationSeconds)} → découpe auto à ${effectiveMaxDuration} s...`
+    );
+  } else if (needsWeightReduction) {
+    onStatus?.(
+      `Vidéo de ${formatFileSize(file.size)} → compression auto ≤ 20 Mo...`
     );
   }
 
@@ -393,17 +443,23 @@ export async function inspectAndPrepareVideo(
   const exceeds720p =
     width > 0 && height > 0 && (Math.min(width, height) > MAX_VIDEO_HEIGHT || Math.max(width, height) > 1280);
   const needsTranscode =
+    needsTrim ||
+    needsWeightReduction ||
     exceeds720p ||
     needsServerProbe ||
+    file.size > 2 * 1024 * 1024 ||
     !['video/mp4', 'video/quicktime', 'video/webm'].includes(normalizedMime);
 
   return {
     videoBlob: file,
     videoMimeType: normalizedMime,
     thumbnailBlob,
-    thumbnailMimeType: thumbnailBlob.type || 'image/webp',
+    thumbnailMimeType: thumbnailBlob.type || 'image/jpeg',
     durationSeconds: clampedDuration,
     durationLabel: clampedDuration > 0 ? formatDurationLabel(clampedDuration) : 'Vidéo',
+    originalDurationSeconds: durationSeconds > 0 ? Math.round(durationSeconds) : 0,
+    maxDurationSeconds: effectiveMaxDuration,
+    wasTrimmed: needsTrim,
     width,
     height,
     originalSizeBytes: file.size,
@@ -534,24 +590,299 @@ function isVideoAlreadyCompact(
   mimeType: string,
   width: number,
   height: number,
-  durationSeconds: number
+  durationSeconds: number,
+  originalDurationSeconds: number,
+  maxDurationSeconds: number
 ): boolean {
-  const isMp4OrMov = ['video/mp4', 'video/quicktime'].includes(mimeType);
-  if (!isMp4OrMov || !isWithin720p(width, height)) return false;
-  if (blob.size <= 3 * 1024 * 1024) {
+  if (blob.size > MAX_VIDEO_OUTPUT_BYTES) return false;
+  if (durationSeconds <= 0 || durationSeconds > maxDurationSeconds + 0.1) return false;
+  if (originalDurationSeconds > maxDurationSeconds + 0.1) return false;
+  const isMp4 = mimeType === 'video/mp4';
+  if (!isMp4 || !isWithin720p(width, height)) return false;
+  if (blob.size <= 1.2 * 1024 * 1024) {
     return true;
   }
   const estimatedBitrate = durationSeconds > 0 ? (blob.size * 8) / durationSeconds : 0;
-  return estimatedBitrate > 0 && estimatedBitrate <= 1_450_000 && blob.size <= 14 * 1024 * 1024;
+  return estimatedBitrate > 0 && estimatedBitrate <= TARGET_VIDEO_BITRATE_BPS && blob.size <= 3 * 1024 * 1024;
+}
+
+function computeTargetVideoBps(clipSeconds: number, maxOutputBytes = 18.5 * 1024 * 1024): number {
+  const safeSeconds = Math.max(1, clipSeconds);
+  const maxVideoBps = Math.floor((maxOutputBytes * 8) / safeSeconds) - 100_000;
+  return Math.max(300_000, Math.min(TARGET_VIDEO_BITRATE_BPS, maxVideoBps));
+}
+
+async function compressVideoViaCanvasFallback(
+  prepared: PreparedVideoResult,
+  onProgress?: (percent: number) => void,
+  onStatus?: (status: string) => void,
+  signal?: AbortSignal,
+  maxDurationSeconds: number = prepared.maxDurationSeconds ?? MAX_VIDEO_DURATION_SECONDS,
+  bitrateCap?: number,
+  maxShortEdge = MAX_VIDEO_HEIGHT
+): Promise<{ blob: Blob; mimeType: string } | null> {
+  if (signal?.aborted) throw createAbortError();
+  if (typeof MediaRecorder === 'undefined' || prepared.previewPlayable === false) {
+    return null;
+  }
+
+  const candidateMimes = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ];
+  const chosenMime = candidateMimes.find((m) => MediaRecorder.isTypeSupported(m));
+  if (!chosenMime) return null;
+
+  const objectUrl = URL.createObjectURL(prepared.videoBlob);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.src = objectUrl;
+
+  let recorder: MediaRecorder | null = null;
+  let rafId = 0;
+  let streamToStop: MediaStream | null = null;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let done = false;
+      const timer = window.setTimeout(() => {
+        if (!done) {
+          done = true;
+          reject(new Error('Délai metadata canvas dépassé.'));
+        }
+      }, 5000);
+      const onAbort = () => {
+        if (!done) {
+          done = true;
+          window.clearTimeout(timer);
+          reject(createAbortError());
+        }
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      video.onloadedmetadata = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      video.onerror = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        reject(new Error('Lecture canvas impossible.'));
+      };
+    });
+
+    if (signal?.aborted) throw createAbortError();
+
+    const effectiveMaxDur = Math.min(MAX_VIDEO_DURATION_SECONDS, Math.max(1, maxDurationSeconds));
+    const sourceDur =
+      Number.isFinite(video.duration) && video.duration > 0
+        ? video.duration
+        : prepared.originalDurationSeconds || prepared.durationSeconds || effectiveMaxDur;
+    const needsTrim = sourceDur > effectiveMaxDur + 0.1;
+    const needsWeightCap = prepared.videoBlob.size > MAX_VIDEO_OUTPUT_BYTES;
+    const totalDur = Math.min(effectiveMaxDur, sourceDur);
+
+    const vw = video.videoWidth || prepared.width || 640;
+    const vh = video.videoHeight || prepared.height || 360;
+    const maxLongEdge = Math.round((maxShortEdge * 16) / 9);
+    const maxW = vw >= vh ? maxLongEdge : maxShortEdge;
+    const maxH = vw >= vh ? maxShortEdge : maxLongEdge;
+    const scale = Math.min(1, maxW / vw, maxH / vh);
+    const targetW = Math.max(2, Math.round((vw * scale) / 2) * 2);
+    const targetH = Math.max(2, Math.round((vh * scale) / 2) * 2);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx || typeof canvas.captureStream !== 'function') return null;
+
+    const canvasStream = canvas.captureStream(TARGET_VIDEO_FPS);
+    const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
+    try {
+      const videoCapture =
+        (video as HTMLVideoElement & { captureStream?: () => MediaStream; mozCaptureStream?: () => MediaStream })
+          .captureStream?.() ||
+        (video as HTMLVideoElement & { mozCaptureStream?: () => MediaStream }).mozCaptureStream?.();
+      if (videoCapture) {
+        for (const audioTrack of videoCapture.getAudioTracks()) {
+          tracks.push(audioTrack);
+        }
+      }
+    } catch {
+      // ignore audio capture issues on restricted devices
+    }
+
+    streamToStop = new MediaStream(tracks);
+    const chunks: BlobPart[] = [];
+    const targetVideoBps = bitrateCap ?? computeTargetVideoBps(totalDur);
+    recorder = new MediaRecorder(streamToStop, {
+      mimeType: chosenMime,
+      videoBitsPerSecond: targetVideoBps,
+      audioBitsPerSecond: 96_000,
+    });
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+
+    onStatus?.(
+      needsTrim
+        ? `Découpe à ${effectiveMaxDur} s & compression...`
+        : 'Compression vidéo 720p (24 fps)...'
+    );
+
+    const blobPromise = new Promise<Blob>((resolve, reject) => {
+      let settled = false;
+      const onStop = () => {
+        if (settled) return;
+        settled = true;
+        resolve(new Blob(chunks, { type: chosenMime.split(';')[0] }));
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        try {
+          if (recorder && recorder.state !== 'inactive') recorder.stop();
+        } catch {
+          // ignore
+        }
+        reject(createAbortError());
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      recorder!.onstop = () => {
+        signal?.removeEventListener('abort', onAbort);
+        onStop();
+      };
+      recorder!.onerror = () => {
+        signal?.removeEventListener('abort', onAbort);
+        if (!settled) {
+          settled = true;
+          reject(new Error('Erreur MediaRecorder.'));
+        }
+      };
+    });
+
+    recorder.start(400);
+    await video.play();
+    const playStartedAt = Date.now();
+
+    let finishClip = () => {};
+    const drawFrame = () => {
+      if (signal?.aborted) return;
+      ctx.drawImage(video, 0, 0, targetW, targetH);
+      const ratio = totalDur > 0 ? Math.min(1, Math.max(0, video.currentTime / totalDur)) : 0;
+      const rawPct = Math.round(ratio * 100);
+      onProgress?.(Math.min(35, Math.round(ratio * 35)));
+      onStatus?.(
+        needsTrim
+          ? `Découpe ${effectiveMaxDur} s & compression (${rawPct}%)...`
+          : `Compression vidéo (${rawPct}%)...`
+      );
+      if (video.currentTime >= totalDur || Date.now() - playStartedAt >= totalDur * 1000 + 350) {
+        finishClip();
+        return;
+      }
+      if (!video.paused && !video.ended) {
+        rafId = window.requestAnimationFrame(drawFrame);
+      }
+    };
+    rafId = window.requestAnimationFrame(drawFrame);
+
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const settle = () => {
+        if (done) return;
+        done = true;
+        window.clearInterval(trimWatcher);
+        window.clearTimeout(hardTimeout);
+        resolve();
+      };
+      finishClip = settle;
+      const trimWatcher = window.setInterval(() => {
+        if (video.currentTime >= totalDur || Date.now() - playStartedAt >= totalDur * 1000 + 350) {
+          settle();
+        }
+      }, 100);
+      const hardTimeout = window.setTimeout(() => settle(), Math.max(40_000, Math.round(totalDur * 2200)));
+      video.onended = () => settle();
+    });
+
+    window.cancelAnimationFrame(rafId);
+    try {
+      video.pause();
+    } catch {
+      // ignore
+    }
+    if (recorder.state !== 'inactive') {
+      recorder.stop();
+    }
+
+    const outBlob = await blobPromise;
+    if (signal?.aborted) throw createAbortError();
+    const outMime = chosenMime.split(';')[0];
+    if (outBlob.size <= 0) return null;
+
+    if (outBlob.size > MAX_VIDEO_OUTPUT_BYTES && !bitrateCap) {
+      return compressVideoViaCanvasFallback(
+        prepared,
+        onProgress,
+        onStatus,
+        signal,
+        effectiveMaxDur,
+        Math.min(800_000, computeTargetVideoBps(totalDur, 14 * 1024 * 1024)),
+        540
+      );
+    }
+
+    if (
+      !needsTrim &&
+      !needsWeightCap &&
+      prepared.videoMimeType === 'video/mp4' &&
+      isWithin720p(vw, vh) &&
+      outBlob.size >= prepared.videoBlob.size * 0.96
+    ) {
+      return null;
+    }
+    return { blob: outBlob, mimeType: outMime };
+  } catch (err) {
+    if (signal?.aborted || isUploadAbortError(err)) throw createAbortError();
+    return null;
+  } finally {
+    window.cancelAnimationFrame(rafId);
+    try {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    } catch {
+      // ignore cleanup errors
+    }
+    if (streamToStop) {
+      streamToStop.getTracks().forEach((t) => t.stop());
+    }
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 async function compressVideoInBrowser(
   prepared: PreparedVideoResult,
   onProgress?: (percent: number) => void,
   onStatus?: (status: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  maxDurationSeconds: number = prepared.maxDurationSeconds ?? MAX_VIDEO_DURATION_SECONDS
 ): Promise<{ blob: Blob; mimeType: string } | null> {
   if (signal?.aborted) throw createAbortError();
+
+  const effectiveMaxDuration = Math.min(MAX_VIDEO_DURATION_SECONDS, Math.max(1, maxDurationSeconds));
+  const origDur = prepared.originalDurationSeconds ?? prepared.durationSeconds ?? 0;
 
   if (
     isVideoAlreadyCompact(
@@ -559,251 +890,336 @@ async function compressVideoInBrowser(
       prepared.videoMimeType,
       prepared.width,
       prepared.height,
-      prepared.durationSeconds
+      prepared.durationSeconds,
+      origDur,
+      effectiveMaxDuration
     )
   ) {
     return null;
   }
 
-  // Small already-720p MP4/MOV clips (< 6 Mo) upload directly in ~1s without paying WebCodecs startup cost
-  if (
-    ['video/mp4', 'video/quicktime'].includes(prepared.videoMimeType) &&
-    isWithin720p(prepared.width, prepared.height) &&
-    prepared.videoBlob.size <= 6 * 1024 * 1024
-  ) {
-    return null;
-  }
-
   if (typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined') {
-    return null;
+    return compressVideoViaCanvasFallback(prepared, onProgress, onStatus, signal, effectiveMaxDuration);
   }
 
-  let input: import('mediabunny').Input | null = null;
-  let conversion: import('mediabunny').Conversion | null = null;
+  const runMediabunnyPass = async (passConfig: {
+    maxShortEdge: number;
+    bitrateCap: number;
+    audioBitrate: number;
+    trimEnd: number;
+  }): Promise<
+    | { status: 'ok'; blob: Blob; displayW: number; displayH: number; needsTrim: boolean; needsWeightCap: boolean; clipSeconds: number }
+    | { status: 'fallback' }
+    | { status: 'keepOriginal' }
+  > => {
+    let input: import('mediabunny').Input | null = null;
+    let conversion: import('mediabunny').Conversion | null = null;
 
-  const handleAbort = () => {
-    if (conversion) {
-      void conversion.cancel().catch(() => {});
-    }
-  };
-  signal?.addEventListener('abort', handleAbort, { once: true });
-
-  try {
-    const mb = await import('mediabunny');
-    if (signal?.aborted) throw createAbortError();
-
-    onStatus?.('Compression vidéo 720p...');
-    input = new mb.Input({
-      source: new mb.BlobSource(prepared.videoBlob),
-      formats: mb.ALL_FORMATS,
-    });
-
-    const videoTrack = await input.getPrimaryVideoTrack();
-    if (!videoTrack || !(await videoTrack.canDecode())) {
-      return null;
-    }
-
-    const displayW = (await videoTrack.getDisplayWidth()) || prepared.width || 640;
-    const displayH = (await videoTrack.getDisplayHeight()) || prepared.height || 360;
-    const maxW = displayW >= displayH ? 1280 : MAX_VIDEO_HEIGHT;
-    const maxH = displayW >= displayH ? MAX_VIDEO_HEIGHT : 1280;
-    const scale = Math.min(1, maxW / displayW, maxH / displayH);
-    const targetW = Math.max(2, Math.round((displayW * scale) / 2) * 2);
-    const targetH = Math.max(2, Math.round((displayH * scale) / 2) * 2);
-    const targetFps = 30;
-    const targetVideoBps = 1_150_000;
-
-    const videoQuality = new mb.Quality({
-      bitrate: targetVideoBps,
-      bitrateMode: 'variable',
-    });
-
-    // MP4 H.264 only (universal iOS + Android + Desktop playback; server FFmpeg handles fallback if unavailable)
-    const videoCodec = await mb.getFirstEncodableVideoCodec(['avc'], {
-      width: targetW,
-      height: targetH,
-      quality: videoQuality,
-      frameRate: targetFps,
-    });
-
-    if (!videoCodec) {
-      return null;
-    }
-
-    const audioTrack = await input.getPrimaryAudioTrack();
-    let audioOptions: import('mediabunny').ConversionAudioOptions | undefined;
-
-    if (audioTrack) {
-      const canDecodeAudio = await audioTrack.canDecode();
-      if (!canDecodeAudio) {
-        return null;
+    const handleAbort = () => {
+      if (conversion) {
+        void conversion.cancel().catch(() => {});
       }
-      const inAudioCodec = await audioTrack.getCodec();
-      const audioStats = await audioTrack.computePacketStats(120).catch(() => null);
-      const canCopyAac =
-        inAudioCodec === 'aac' &&
-        audioStats !== null &&
-        audioStats.averageBitrate > 0 &&
-        audioStats.averageBitrate <= 128_000;
+    };
+    signal?.addEventListener('abort', handleAbort, { once: true });
 
-      if (!canCopyAac) {
-        const encodableAudio = await mb.getFirstEncodableAudioCodec(['aac'], {
-          quality: new mb.Quality({ bitrate: 96_000, bitrateMode: 'variable' }),
-          numberOfChannels: 2,
-        });
-        if (!encodableAudio) {
-          return null;
-        }
-        audioOptions = {
-          codec: encodableAudio,
-          quality: new mb.Quality({ bitrate: 96_000, bitrateMode: 'variable' }),
-          numberOfChannels: 2,
-        };
+    try {
+      const mb = await import('mediabunny');
+      if (signal?.aborted) throw createAbortError();
+
+      input = new mb.Input({
+        source: new mb.BlobSource(prepared.videoBlob),
+        formats: mb.ALL_FORMATS,
+      });
+
+      const videoTrack = await input.getPrimaryVideoTrack();
+      if (!videoTrack || !(await videoTrack.canDecode())) {
+        return { status: 'fallback' };
       }
-    }
 
-    const target = new mb.BufferTarget();
-    const output = new mb.Output({
-      format: new mb.Mp4OutputFormat({ fastStart: 'in-memory' }),
-      target,
-    });
+      const trackDuration =
+        (await videoTrack.computeDuration().catch(() => 0)) || origDur || prepared.durationSeconds || 0;
+      const needsTrim = trackDuration > passConfig.trimEnd + 0.05;
+      const clipSeconds =
+        trackDuration > 0 ? Math.min(passConfig.trimEnd, trackDuration) : passConfig.trimEnd;
+      const needsWeightCap = prepared.videoBlob.size > MAX_VIDEO_OUTPUT_BYTES;
 
-    conversion = await mb.Conversion.init({
-      input,
-      output,
-      tracks: 'primary',
-      showWarnings: false,
-      video: {
-        codec: videoCodec,
+      onStatus?.(
+        needsTrim
+          ? `Découpe à ${Math.round(passConfig.trimEnd)} s & compression 720p...`
+          : needsWeightCap
+            ? 'Compression vidéo ≤ 20 Mo...'
+            : 'Compression vidéo 720p (24 fps)...'
+      );
+
+      const displayW = (await videoTrack.getDisplayWidth()) || prepared.width || 640;
+      const displayH = (await videoTrack.getDisplayHeight()) || prepared.height || 360;
+      const maxLongEdge = Math.round((passConfig.maxShortEdge * 16) / 9);
+      const maxW = displayW >= displayH ? maxLongEdge : passConfig.maxShortEdge;
+      const maxH = displayW >= displayH ? passConfig.maxShortEdge : maxLongEdge;
+      const scale = Math.min(1, maxW / displayW, maxH / displayH);
+      const targetW = Math.max(2, Math.round((displayW * scale) / 2) * 2);
+      const targetH = Math.max(2, Math.round((displayH * scale) / 2) * 2);
+      const targetFps = TARGET_VIDEO_FPS;
+      const targetVideoBps = Math.min(
+        passConfig.bitrateCap,
+        computeTargetVideoBps(clipSeconds, 18.5 * 1024 * 1024)
+      );
+
+      const videoQuality = new mb.Quality({
+        bitrate: targetVideoBps,
+        bitrateMode: 'variable',
+      });
+
+      const videoCodec = await mb.getFirstEncodableVideoCodec(['avc'], {
         width: targetW,
         height: targetH,
-        fit: 'contain',
-        frameRate: targetFps,
         quality: videoQuality,
-        hardwareAcceleration: 'prefer-hardware',
-        forceTranscode: true,
-      },
-      audio: audioOptions,
-    });
+        frameRate: targetFps,
+      });
 
-    if (!conversion.isValid) {
-      return null;
-    }
-
-    let lastReportAt = 0;
-    let lastPct = -1;
-    let lastProgressAt = Date.now();
-    let reachedEndAt = 0;
-    const compressionStartedAt = Date.now();
-    let watchdogTimedOut = false;
-
-    conversion.onProgress = (progress) => {
-      if (signal?.aborted) return;
-      lastProgressAt = Date.now();
-      const now = performance.now();
-      const rawPct = Math.min(100, Math.max(0, Math.round(progress * 100)));
-      if (rawPct >= 99 && reachedEndAt === 0) {
-        reachedEndAt = Date.now();
+      if (!videoCodec) {
+        return { status: 'fallback' };
       }
-      const mappedPct = Math.min(35, Math.round(progress * 35));
-      if (rawPct === lastPct && now - lastReportAt < 85) return;
-      if (now - lastReportAt < 85 && rawPct < 100) return;
-      lastReportAt = now;
-      lastPct = rawPct;
-      onProgress?.(mappedPct);
-      onStatus?.(
-        rawPct >= 100
-          ? 'Finalisation de la vidéo compressée...'
-          : `Compression vidéo (${rawPct}%)...`
-      );
-    };
 
-    const activeConversion = conversion;
-    const execPromise = activeConversion.execute();
-    execPromise.catch(() => {});
+      const audioTrack = await input.getPrimaryAudioTrack();
+      let audioOptions: import('mediabunny').ConversionAudioOptions | undefined;
 
-    const outcome = await new Promise<'done' | 'timeout' | 'abort'>((resolve) => {
-      let settled = false;
-      let watchdogTimer = 0;
-
-      const finish = (result: 'done' | 'timeout' | 'abort') => {
-        if (settled) return;
-        settled = true;
-        window.clearInterval(watchdogTimer);
-        signal?.removeEventListener('abort', onRaceAbort);
-        resolve(result);
-      };
-
-      const onRaceAbort = () => {
-        void activeConversion.cancel().catch(() => {});
-        finish('abort');
-      };
-
-      watchdogTimer = window.setInterval(() => {
-        const now = Date.now();
-        const inactivityLimit = reachedEndAt > 0 ? 3_000 : 5_000;
-        const postEndExceeded = reachedEndAt > 0 && now - reachedEndAt > 3_500;
-        if (
-          postEndExceeded ||
-          now - lastProgressAt > inactivityLimit ||
-          now - compressionStartedAt > 30_000
-        ) {
-          watchdogTimedOut = true;
-          void activeConversion.cancel().catch(() => {});
-          finish('timeout');
+      if (audioTrack) {
+        const canDecodeAudio = await audioTrack.canDecode();
+        if (!canDecodeAudio) {
+          return { status: 'fallback' };
         }
-      }, 600);
+        const inAudioCodec = await audioTrack.getCodec();
+        const audioStats = await audioTrack.computePacketStats(120).catch(() => null);
+        const canCopyAac =
+          inAudioCodec === 'aac' &&
+          audioStats !== null &&
+          audioStats.averageBitrate > 0 &&
+          audioStats.averageBitrate <= 128_000;
 
-      signal?.addEventListener('abort', onRaceAbort, { once: true });
-      if (signal?.aborted) {
-        onRaceAbort();
-        return;
+        if (!canCopyAac) {
+          const encodableAudio = await mb.getFirstEncodableAudioCodec(['aac'], {
+            quality: new mb.Quality({ bitrate: passConfig.audioBitrate, bitrateMode: 'variable' }),
+            numberOfChannels: 2,
+          });
+          if (!encodableAudio) {
+            return { status: 'fallback' };
+          }
+          audioOptions = {
+            codec: encodableAudio,
+            quality: new mb.Quality({ bitrate: passConfig.audioBitrate, bitrateMode: 'variable' }),
+            numberOfChannels: 2,
+          };
+        }
       }
 
-      execPromise.then(
-        () => finish('done'),
-        () => finish(signal?.aborted ? 'abort' : 'timeout')
-      );
+      const target = new mb.BufferTarget();
+      const output = new mb.Output({
+        format: new mb.Mp4OutputFormat({ fastStart: 'in-memory' }),
+        target,
+      });
+
+      conversion = await mb.Conversion.init({
+        input,
+        output,
+        tracks: 'primary',
+        ...(needsTrim || trackDuration <= 0
+          ? { trim: { start: 0, end: passConfig.trimEnd } }
+          : {}),
+        showWarnings: false,
+        video: {
+          codec: videoCodec,
+          width: targetW,
+          height: targetH,
+          fit: 'contain',
+          frameRate: targetFps,
+          quality: videoQuality,
+          hardwareAcceleration: 'prefer-hardware',
+          forceTranscode: true,
+        },
+        audio: audioOptions,
+      });
+
+      if (!conversion.isValid) {
+        return { status: 'fallback' };
+      }
+
+      let lastReportAt = 0;
+      let lastPct = -1;
+      let lastProgressAt = Date.now();
+      let reachedEndAt = 0;
+      const compressionStartedAt = Date.now();
+      let watchdogTimedOut = false;
+
+      conversion.onProgress = (progress) => {
+        if (signal?.aborted) return;
+        lastProgressAt = Date.now();
+        const now = performance.now();
+        const rawPct = Math.min(100, Math.max(0, Math.round(progress * 100)));
+        if (rawPct >= 99 && reachedEndAt === 0) {
+          reachedEndAt = Date.now();
+        }
+        const mappedPct = Math.min(35, Math.round(progress * 35));
+        if (rawPct === lastPct && now - lastReportAt < 85) return;
+        if (now - lastReportAt < 85 && rawPct < 100) return;
+        lastReportAt = now;
+        lastPct = rawPct;
+        onProgress?.(mappedPct);
+        onStatus?.(
+          rawPct >= 100
+            ? 'Finalisation de la vidéo compressée...'
+            : needsTrim
+              ? `Découpe ${Math.round(passConfig.trimEnd)} s & compression (${rawPct}%)...`
+              : `Compression vidéo (${rawPct}%)...`
+        );
+      };
+
+      const activeConversion = conversion;
+      const execPromise = activeConversion.execute();
+      execPromise.catch(() => {});
+
+      const outcome = await new Promise<'done' | 'timeout' | 'abort'>((resolve) => {
+        let settled = false;
+        let watchdogTimer = 0;
+
+        const finish = (result: 'done' | 'timeout' | 'abort') => {
+          if (settled) return;
+          settled = true;
+          window.clearInterval(watchdogTimer);
+          signal?.removeEventListener('abort', onRaceAbort);
+          resolve(result);
+        };
+
+        const onRaceAbort = () => {
+          void activeConversion.cancel().catch(() => {});
+          finish('abort');
+        };
+
+        watchdogTimer = window.setInterval(() => {
+          const now = Date.now();
+          const inactivityLimit = reachedEndAt > 0 ? 4_000 : 8_000;
+          const postEndExceeded = reachedEndAt > 0 && now - reachedEndAt > 4_500;
+          if (
+            postEndExceeded ||
+            now - lastProgressAt > inactivityLimit ||
+            now - compressionStartedAt > 45_000
+          ) {
+            watchdogTimedOut = true;
+            void activeConversion.cancel().catch(() => {});
+            finish('timeout');
+          }
+        }, 600);
+
+        signal?.addEventListener('abort', onRaceAbort, { once: true });
+        if (signal?.aborted) {
+          onRaceAbort();
+          return;
+        }
+
+        execPromise.then(
+          () => finish('done'),
+          () => finish(signal?.aborted ? 'abort' : 'timeout')
+        );
+      });
+
+      if (outcome === 'abort' || signal?.aborted) throw createAbortError();
+      if (outcome === 'timeout' || watchdogTimedOut) {
+        return { status: 'fallback' };
+      }
+
+      const buffer = target.buffer;
+      if (!buffer || buffer.byteLength === 0) {
+        return { status: 'keepOriginal' };
+      }
+
+      const compressedBlob = new Blob([buffer], { type: 'video/mp4' });
+      const isMp4OrMov = ['video/mp4', 'video/quicktime'].includes(prepared.videoMimeType);
+      if (
+        !needsTrim &&
+        !needsWeightCap &&
+        isMp4OrMov &&
+        isWithin720p(displayW, displayH) &&
+        compressedBlob.size >= prepared.videoBlob.size * 0.96
+      ) {
+        return { status: 'keepOriginal' };
+      }
+
+      return {
+        status: 'ok',
+        blob: compressedBlob,
+        displayW,
+        displayH,
+        needsTrim,
+        needsWeightCap,
+        clipSeconds,
+      };
+    } catch (err) {
+      if (signal?.aborted || isUploadAbortError(err)) {
+        throw createAbortError();
+      }
+      return { status: 'fallback' };
+    } finally {
+      signal?.removeEventListener('abort', handleAbort);
+      try {
+        input?.dispose();
+      } catch {
+        // ignore dispose errors on timed-out conversion
+      }
+    }
+  };
+
+  const pass1 = await runMediabunnyPass({
+    maxShortEdge: MAX_VIDEO_HEIGHT,
+    bitrateCap: TARGET_VIDEO_BITRATE_BPS,
+    audioBitrate: 96_000,
+    trimEnd: effectiveMaxDuration,
+  });
+
+  if (pass1.status === 'keepOriginal') return null;
+  if (pass1.status === 'fallback') {
+    return compressVideoViaCanvasFallback(prepared, onProgress, onStatus, signal, effectiveMaxDuration);
+  }
+
+  if (pass1.blob.size <= MAX_VIDEO_OUTPUT_BYTES) {
+    return { blob: pass1.blob, mimeType: 'video/mp4' };
+  }
+
+  // Pass 2: if output still exceeds 20 Mo (e.g. VBR overshoot on hardware encoder), tighten bitrate & 540p
+  onStatus?.('Réduction supplémentaire sous 20 Mo...');
+  const tighterBps = Math.min(850_000, computeTargetVideoBps(pass1.clipSeconds, 14 * 1024 * 1024));
+  const pass2 = await runMediabunnyPass({
+    maxShortEdge: 540,
+    bitrateCap: tighterBps,
+    audioBitrate: 64_000,
+    trimEnd: effectiveMaxDuration,
+  });
+
+  if (pass2.status === 'ok' && pass2.blob.size <= MAX_VIDEO_OUTPUT_BYTES) {
+    return { blob: pass2.blob, mimeType: 'video/mp4' };
+  }
+
+  // Pass 3: proportional trim so output is strictly <= 20 Mo if encoder ignored bitrate ceiling
+  const referenceSize = pass2.status === 'ok' ? pass2.blob.size : pass1.blob.size;
+  const shortenedEnd = Math.max(
+    4,
+    Math.floor(pass1.clipSeconds * ((18 * 1024 * 1024) / Math.max(1, referenceSize)))
+  );
+  if (shortenedEnd < pass1.clipSeconds) {
+    const pass3 = await runMediabunnyPass({
+      maxShortEdge: 540,
+      bitrateCap: tighterBps,
+      audioBitrate: 64_000,
+      trimEnd: shortenedEnd,
     });
-
-    if (outcome === 'abort' || signal?.aborted) throw createAbortError();
-    if (outcome === 'timeout' || watchdogTimedOut) {
-      return null;
-    }
-
-    const buffer = target.buffer;
-    if (!buffer || buffer.byteLength === 0) {
-      return null;
-    }
-
-    const compressedBlob = new Blob([buffer], { type: 'video/mp4' });
-
-    const isMp4OrMov = ['video/mp4', 'video/quicktime'].includes(prepared.videoMimeType);
-    if (
-      isMp4OrMov &&
-      isWithin720p(displayW, displayH) &&
-      compressedBlob.size >= prepared.videoBlob.size * 0.92
-    ) {
-      return null;
-    }
-
-    return {
-      blob: compressedBlob,
-      mimeType: 'video/mp4',
-    };
-  } catch {
-    if (signal?.aborted) {
-      throw createAbortError();
-    }
-    return null;
-  } finally {
-    signal?.removeEventListener('abort', handleAbort);
-    try {
-      input?.dispose();
-    } catch {
-      // ignore dispose errors on timed-out conversion
+    if (pass3.status === 'ok' && pass3.blob.size <= MAX_VIDEO_OUTPUT_BYTES) {
+      return { blob: pass3.blob, mimeType: 'video/mp4' };
     }
   }
+
+  return {
+    blob: pass2.status === 'ok' && pass2.blob.size < pass1.blob.size ? pass2.blob : pass1.blob,
+    mimeType: 'video/mp4',
+  };
 }
 
 function assertSafeStorageUrl(url: string): string {
@@ -817,8 +1233,8 @@ function assertSafeStorageUrl(url: string): string {
 let firebaseStorageUnavailable = false;
 let storageAvailabilityProbePromise: Promise<boolean> | null = null;
 try {
-  storage.maxUploadRetryTime = 10_000;
-  storage.maxOperationRetryTime = 8_000;
+  storage.maxUploadRetryTime = 180_000; // 3 min retry budget for unstable 3G/4G drops
+  storage.maxOperationRetryTime = 30_000;
 } catch {
   // ignore immutable mock storage properties
 }
@@ -829,22 +1245,21 @@ async function probeFirebaseStorageAvailability(): Promise<boolean> {
   const bucket = storage.app.options.storageBucket || 'gen-lang-client-0987257069.firebasestorage.app';
   storageAvailabilityProbePromise = (async () => {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 1600);
+    const timer = window.setTimeout(() => controller.abort(), 2200);
     try {
       const resp = await fetch(
         `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(bucket)}/o?maxResults=1`,
         { method: 'GET', signal: controller.signal }
       );
-      if (resp.status === 404 || resp.status === 403 || resp.status === 401) {
+      if (resp.status === 404) {
         firebaseStorageUnavailable = true;
         return false;
       }
-      return resp.ok;
+      // 401/403 on unauthenticated bucket listing simply means Storage rules require auth;
+      // authenticated uploadBytesResumable will still succeed when Storage is provisioned.
+      return true;
     } catch {
-      if (typeof navigator === 'undefined' || navigator.onLine) {
-        firebaseStorageUnavailable = true;
-      }
-      return false;
+      return true;
     } finally {
       window.clearTimeout(timer);
     }
@@ -959,7 +1374,7 @@ function attemptSingleFirebaseResumableUpload(options: {
 
   const storageRef = ref(storage, objectPath);
   const uploadTask = uploadBytesResumable(storageRef, blob, {
-    contentType: mimeType || (folder === 'videos' ? 'video/mp4' : 'image/webp'),
+    contentType: mimeType || (folder === 'videos' ? 'video/mp4' : 'image/jpeg'),
     cacheControl: 'public,max-age=31536000',
   });
 
@@ -974,36 +1389,90 @@ function attemptSingleFirebaseResumableUpload(options: {
     let lastBytes = -1;
     let lastActivityAt = Date.now();
     let nudgedResume = false;
+    let nudgedPauseResume = false;
+    let pauseRecoveryTimer = 0;
+
+    const handleOffline = () => {
+      if (settled || signal?.aborted) return;
+      lastActivityAt = Date.now();
+      if (folder === 'videos') {
+        onStatus?.('Micro-coupure réseau — en attente du signal (reprise auto)...');
+      }
+    };
+
+    const handleOnline = () => {
+      if (settled || signal?.aborted) return;
+      lastActivityAt = Date.now();
+      nudgedResume = false;
+      nudgedPauseResume = false;
+      if (folder === 'videos') {
+        onStatus?.('Réseau retrouvé — reprise du transfert...');
+      }
+      try {
+        uploadTask.resume();
+      } catch {
+        // ignore resume errors
+      }
+    };
 
     const cleanup = () => {
       signal?.removeEventListener('abort', handleAbort);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
       window.clearInterval(stallTimer);
+      window.clearTimeout(pauseRecoveryTimer);
     };
 
     const handleAbort = () => {
       if (settled) return;
       settled = true;
       cleanup();
-      uploadTask.cancel();
+      try {
+        uploadTask.cancel();
+      } catch {
+        // ignore cancel errors
+      }
       reject(createAbortError());
     };
 
     const stallTimer = window.setInterval(() => {
       if (settled || signal?.aborted) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        // Offline: let resumable task wait or fail cleanly after extended downtime
+        // Offline: keep transfer alive without cancelling; auto-resumes on 'online'
+        lastActivityAt = Date.now();
         return;
       }
       const idleMs = Date.now() - lastActivityAt;
-      if (idleMs > 4_500 && !nudgedResume) {
+      if (idleMs > 6_000 && !nudgedResume) {
         nudgedResume = true;
+        if (folder === 'videos') {
+          onStatus?.('Micro-coupure — reconnexion en cours...');
+        }
         try {
           uploadTask.resume();
         } catch {
           // ignore resume errors
         }
-      }
-      if (idleMs > 9_000) {
+      } else if (idleMs > 15_000 && !nudgedPauseResume) {
+        nudgedPauseResume = true;
+        if (folder === 'videos') {
+          onStatus?.('Reprise automatique du segment...');
+        }
+        try {
+          uploadTask.pause();
+          pauseRecoveryTimer = window.setTimeout(() => {
+            if (!settled && !signal?.aborted) {
+              try {
+                uploadTask.resume();
+              } catch {
+                // ignore
+              }
+            }
+          }, 350);
+        } catch {
+          // ignore
+        }
+      } else if (idleMs > 40_000) {
         settled = true;
         cleanup();
         try {
@@ -1016,6 +1485,8 @@ function attemptSingleFirebaseResumableUpload(options: {
     }, 2000);
 
     signal?.addEventListener('abort', handleAbort, { once: true });
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
 
     uploadTask.on(
       'state_changed',
@@ -1025,6 +1496,7 @@ function attemptSingleFirebaseResumableUpload(options: {
           lastBytes = snapshot.bytesTransferred;
           lastActivityAt = Date.now();
           nudgedResume = false;
+          nudgedPauseResume = false;
         }
         if (snapshot.state === 'paused' && (typeof navigator === 'undefined' || navigator.onLine)) {
           try {
@@ -1063,7 +1535,7 @@ function attemptSingleFirebaseResumableUpload(options: {
         try {
           lastActivityAt = Date.now();
           const downloadUrl = assertSafeStorageUrl(
-            await getDownloadUrlWithTimeout(uploadTask.snapshot.ref, 15_000)
+            await getDownloadUrlWithTimeout(uploadTask.snapshot.ref, 18_000)
           );
           settled = true;
           cleanup();
@@ -1514,6 +1986,50 @@ async function uploadBlobToServerFallback(options: {
   }
 }
 
+function waitForOnlineOrDelay(delayMs: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    const needOnlineWait = typeof navigator !== 'undefined' && !navigator.onLine;
+    let settled = false;
+    let timer = 0;
+
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('online', onOnline);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(createAbortError());
+    };
+
+    const onOnline = () => {
+      window.setTimeout(finish, 400);
+    };
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (needOnlineWait) {
+      window.addEventListener('online', onOnline, { once: true });
+      timer = window.setTimeout(finish, 90_000);
+    } else {
+      timer = window.setTimeout(finish, delayMs);
+    }
+  });
+}
+
 async function uploadBlobToFirebaseStorage(options: {
   blob: Blob;
   mimeType: string;
@@ -1559,8 +2075,8 @@ async function uploadBlobToFirebaseStorage(options: {
     emitSafeProgress(progressStart);
   }
 
-  const ext = inferExtensionFromMime(mimeType, folder === 'videos' ? 'mp4' : 'webp');
-  const maxStorageAttempts = firebaseStorageUnavailable ? 0 : 1;
+  const ext = inferExtensionFromMime(mimeType, folder === 'videos' ? 'mp4' : 'jpg');
+  const maxStorageAttempts = firebaseStorageUnavailable ? 0 : folder === 'videos' ? 4 : 3;
   let lastStorageErr: unknown = null;
 
   for (let attempt = 1; attempt <= maxStorageAttempts; attempt += 1) {
@@ -1583,16 +2099,23 @@ async function uploadBlobToFirebaseStorage(options: {
         signal,
       });
     } catch (err) {
-      if (signal?.aborted) {
+      if (signal?.aborted || isUploadAbortError(err)) {
         throw createAbortError();
       }
       lastStorageErr = err;
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        throw err;
-      }
       if (firebaseStorageUnavailable || isBucketMissingStorageError(err)) {
         firebaseStorageUnavailable = true;
         break;
+      }
+      if (attempt < maxStorageAttempts) {
+        if (folder === 'videos') {
+          onStatus?.(
+            typeof navigator !== 'undefined' && !navigator.onLine
+              ? 'Connexion perdue — en attente du réseau (reprise auto)...'
+              : `Micro-coupure réseau — nouvelle tentative (${attempt + 1}/${maxStorageAttempts})...`
+          );
+        }
+        await waitForOnlineOrDelay(Math.min(4_000, 1_000 * attempt), signal);
       }
     }
   }
@@ -1617,7 +2140,7 @@ async function uploadBlobToFirebaseStorage(options: {
         signal,
       });
     } catch (fallbackErr) {
-      if (signal?.aborted) {
+      if (signal?.aborted || isUploadAbortError(fallbackErr)) {
         throw createAbortError();
       }
       throw lastStorageErr instanceof Error && !firebaseStorageUnavailable
@@ -1638,18 +2161,23 @@ export async function uploadCompressedMedia(
   onStatus?: (status: string) => void,
   signal?: AbortSignal
 ): Promise<string> {
-  const folder = mimeType.startsWith('video/') ? 'videos' : 'images';
-  const res = await uploadBlobToFirebaseStorage({
-    blob,
-    mimeType,
-    folder,
-    progressStart: 0,
-    progressEnd: 100,
-    onProgress,
-    onStatus,
-    signal,
-  });
-  return res.url;
+  const releaseTrack = trackActiveMediaUploadStart();
+  try {
+    const folder = mimeType.startsWith('video/') ? 'videos' : 'images';
+    const res = await uploadBlobToFirebaseStorage({
+      blob,
+      mimeType,
+      folder,
+      progressStart: 0,
+      progressEnd: 100,
+      onProgress,
+      onStatus,
+      signal,
+    });
+    return res.url;
+  } finally {
+    releaseTrack();
+  }
 }
 
 const clientCompressionCache = new WeakMap<
@@ -1665,95 +2193,166 @@ export async function uploadPreparedVideoMedia(
   maxDurationSeconds: number = MAX_VIDEO_DURATION_SECONDS
 ): Promise<UploadedVideoMedia> {
   if (signal?.aborted) throw createAbortError();
+  const releaseTrack = trackActiveMediaUploadStart();
 
-  let currentPct = 0;
-  const emitMonotonic = (pct: number) => {
-    currentPct = Math.max(currentPct, Math.min(100, Math.round(pct)));
-    onProgress?.(currentPct);
-  };
+  try {
+    let currentPct = 0;
+    const emitMonotonic = (pct: number) => {
+      currentPct = Math.max(currentPct, Math.min(100, Math.round(pct)));
+      onProgress?.(currentPct);
+    };
 
-  await probeFirebaseStorageAvailability();
-  if (signal?.aborted) throw createAbortError();
+    const effectiveMaxDuration = Math.min(MAX_VIDEO_DURATION_SECONDS, Math.max(1, maxDurationSeconds));
 
-  // Only upload client thumbnail immediately if we actually extracted a real frame;
-  // otherwise server ffmpeg generates a real poster frame from the video.
-  const thumbnailPromise = prepared.needsServerProbe
-    ? Promise.resolve('')
-    : uploadBlobToFirebaseStorage({
-        blob: prepared.thumbnailBlob,
-        mimeType: prepared.thumbnailMimeType || 'image/webp',
-        folder: 'thumbnails',
+    // Step 1: Trim (max 30s) & compress client-side BEFORE any upload (max 720p, 24 fps, <= 20 Mo)
+    let compressedClient: { blob: Blob; mimeType: string } | null;
+    if (clientCompressionCache.has(prepared)) {
+      compressedClient = clientCompressionCache.get(prepared) ?? null;
+      if (compressedClient) {
+        emitMonotonic(35);
+      }
+    } else {
+      compressedClient = await compressVideoInBrowser(
+        prepared,
+        emitMonotonic,
+        onStatus,
         signal,
+        effectiveMaxDuration
+      );
+      clientCompressionCache.set(prepared, compressedClient);
+    }
+
+    if (signal?.aborted) throw createAbortError();
+
+    const blobToUpload = compressedClient ? compressedClient.blob : prepared.videoBlob;
+    const mimeToUpload = compressedClient ? compressedClient.mimeType : prepared.videoMimeType;
+    const clientCompressed = Boolean(compressedClient);
+    const origDur = prepared.originalDurationSeconds ?? prepared.durationSeconds ?? 0;
+    const stillNeedsServerTrimOrCompress =
+      !clientCompressed &&
+      (blobToUpload.size > MAX_VIDEO_OUTPUT_BYTES ||
+        origDur > effectiveMaxDuration + 0.1 ||
+        Boolean(prepared.needsServerProbe));
+
+    if (stillNeedsServerTrimOrCompress && blobToUpload.size > MAX_VIDEO_INPUT_BYTES) {
+      onStatus?.('Découpe (30 s) & compression serveur ≤ 20 Mo...');
+    } else if (blobToUpload.size > MAX_VIDEO_OUTPUT_BYTES && clientCompressed) {
+      throw new Error(
+        `La vidéo compressée pèse ${formatFileSize(blobToUpload.size)}, ce qui dépasse la limite de 20 Mo.`
+      );
+    }
+
+    await probeFirebaseStorageAvailability();
+    if (signal?.aborted) throw createAbortError();
+
+    const progressStart = Math.max(clientCompressed ? 35 : 0, Math.min(90, currentPct));
+    onStatus?.(
+      clientCompressed && blobToUpload.size < prepared.originalSizeBytes
+        ? `Envoi parallèle miniature + vidéo (${formatFileSize(prepared.originalSizeBytes)} → ${formatFileSize(blobToUpload.size)})...`
+        : `Envoi parallèle miniature + vidéo (${formatFileSize(blobToUpload.size)})...`
+    );
+
+    let thumbRatio = 0;
+    let videoRatio = 0;
+    const emitCombinedProgress = () => {
+      const combined = thumbRatio * 0.04 + videoRatio * 0.96;
+      const mapped = progressStart + combined * Math.max(1, 99 - progressStart);
+      emitMonotonic(mapped);
+    };
+
+    // Step 2: Upload lightweight .jpg thumbnail and compressed video IN PARALLEL via uploadBytesResumable
+    const thumbnailPromise = uploadBlobToFirebaseStorage({
+      blob: prepared.thumbnailBlob,
+      mimeType: prepared.thumbnailMimeType || 'image/jpeg',
+      folder: 'thumbnails',
+      progressStart: 0,
+      progressEnd: 100,
+      onProgress: (pct) => {
+        thumbRatio = Math.min(1, Math.max(thumbRatio, pct / 100));
+        emitCombinedProgress();
+      },
+      signal,
+    })
+      .then((res) => {
+        thumbRatio = 1;
+        emitCombinedProgress();
+        return res.url;
       })
-        .then((res) => res.url)
-        .catch((err) => {
-          if (signal?.aborted) throw err;
-          return '';
+      .catch((err) => {
+        if (signal?.aborted || isUploadAbortError(err)) throw err;
+        thumbRatio = 1;
+        emitCombinedProgress();
+        return '';
+      });
+
+    const videoPromise = stillNeedsServerTrimOrCompress
+      ? uploadBlobToServerFallback({
+          blob: blobToUpload,
+          mimeType: mimeToUpload,
+          folder: 'videos',
+          progressStart: 0,
+          progressEnd: 100,
+          skipServerRecompress: false,
+          generateThumbnail: Boolean(prepared.needsServerProbe),
+          maxDurationSeconds: effectiveMaxDuration,
+          onProgress: (pct) => {
+            videoRatio = Math.min(1, Math.max(videoRatio, pct / 100));
+            emitCombinedProgress();
+          },
+          onStatus,
+          signal,
+        }).then((res) => {
+          videoRatio = 1;
+          emitCombinedProgress();
+          return res;
+        })
+      : uploadBlobToFirebaseStorage({
+          blob: blobToUpload,
+          mimeType: mimeToUpload,
+          folder: 'videos',
+          progressStart: 0,
+          progressEnd: 100,
+          skipServerRecompress: clientCompressed,
+          generateThumbnail: Boolean(prepared.needsServerProbe),
+          maxDurationSeconds: effectiveMaxDuration,
+          onProgress: (pct) => {
+            videoRatio = Math.min(1, Math.max(videoRatio, pct / 100));
+            emitCombinedProgress();
+          },
+          onStatus,
+          signal,
+        }).then((res) => {
+          videoRatio = 1;
+          emitCombinedProgress();
+          return res;
         });
 
-  // Facebook-style hybrid pipeline: compress heavy videos locally via hardware H.264 MP4 when supported,
-  // saving up to 85% mobile upload bandwidth; otherwise stream raw chunks to fast server FFmpeg.
-  let compressedClient: { blob: Blob; mimeType: string } | null;
-  if (clientCompressionCache.has(prepared)) {
-    compressedClient = clientCompressionCache.get(prepared) ?? null;
-    if (compressedClient) {
-      emitMonotonic(35);
-    }
-  } else {
-    compressedClient = await compressVideoInBrowser(prepared, emitMonotonic, onStatus, signal);
-    clientCompressionCache.set(prepared, compressedClient);
+    const [clientThumbUrl, videoPayload] = await Promise.all([thumbnailPromise, videoPromise]);
+
+    const thumbnailUrl =
+      prepared.needsServerProbe && videoPayload.thumbnailUrl
+        ? videoPayload.thumbnailUrl
+        : clientThumbUrl || videoPayload.thumbnailUrl || '';
+    const finalSizeBytes = videoPayload.sizeBytes ?? blobToUpload.size;
+    const resolvedDuration =
+      videoPayload.durationSeconds && videoPayload.durationSeconds > 0
+        ? Math.min(maxDurationSeconds, Math.max(1, Math.round(videoPayload.durationSeconds)))
+        : prepared.durationSeconds;
+
+    onStatus?.(`Vidéo prête (${formatFileSize(finalSizeBytes)})`);
+    emitMonotonic(100);
+
+    return {
+      videoUrl: videoPayload.url,
+      thumbnailUrl,
+      finalSizeBytes,
+      originalSizeBytes: prepared.originalSizeBytes,
+      wasCompressed: clientCompressed || Boolean(videoPayload.wasCompressed),
+      durationSeconds: resolvedDuration,
+    };
+  } finally {
+    releaseTrack();
   }
-
-  const blobToUpload = compressedClient ? compressedClient.blob : prepared.videoBlob;
-  const mimeToUpload = compressedClient ? compressedClient.mimeType : prepared.videoMimeType;
-  const clientCompressed = Boolean(compressedClient);
-
-  if (blobToUpload.size > MAX_VIDEO_INPUT_BYTES) {
-    throw new Error(
-      `La vidéo finale pèse ${formatFileSize(blobToUpload.size)}, ce qui dépasse la limite de 60 Mo.`
-    );
-  }
-
-  const progressStart = Math.max(clientCompressed ? 35 : 0, Math.min(90, currentPct));
-  onStatus?.(
-    clientCompressed && blobToUpload.size < prepared.originalSizeBytes
-      ? `Envoi rapide (${formatFileSize(prepared.originalSizeBytes)} → ${formatFileSize(blobToUpload.size)})...`
-      : `Envoi de la vidéo (${formatFileSize(blobToUpload.size)})...`
-  );
-
-  const videoPayload = await uploadBlobToFirebaseStorage({
-    blob: blobToUpload,
-    mimeType: mimeToUpload,
-    folder: 'videos',
-    progressStart,
-    progressEnd: 99,
-    skipServerRecompress: clientCompressed,
-    generateThumbnail: Boolean(prepared.needsServerProbe),
-    maxDurationSeconds,
-    onProgress: emitMonotonic,
-    onStatus,
-    signal,
-  });
-
-  const clientThumbUrl = await thumbnailPromise;
-  const thumbnailUrl = videoPayload.thumbnailUrl || clientThumbUrl;
-  const finalSizeBytes = videoPayload.sizeBytes ?? blobToUpload.size;
-  const resolvedDuration =
-    videoPayload.durationSeconds && videoPayload.durationSeconds > 0
-      ? Math.min(maxDurationSeconds, Math.max(1, Math.round(videoPayload.durationSeconds)))
-      : prepared.durationSeconds;
-
-  onStatus?.(`Vidéo prête (${formatFileSize(finalSizeBytes)})`);
-  emitMonotonic(100);
-
-  return {
-    videoUrl: videoPayload.url,
-    thumbnailUrl,
-    finalSizeBytes,
-    originalSizeBytes: prepared.originalSizeBytes,
-    wasCompressed: clientCompressed || Boolean(videoPayload.wasCompressed),
-    durationSeconds: resolvedDuration,
-  };
 }
 
 export function startPreparedVideoPreupload(
@@ -2015,20 +2614,14 @@ export async function mergeAndUploadStoryMedia(options: {
   if (!user) {
     throw new Error('Veuillez vous connecter pour publier votre statut.');
   }
+  const releaseTrack = trackActiveMediaUploadStart();
+  try {
 
   const baseType: 'image' | 'video' | '' = preparedVideo
     ? 'video'
     : preparedImage
       ? 'image'
       : '';
-  const baseBlob = preparedVideo ? preparedVideo.videoBlob : preparedImage?.blob;
-  const baseMime = preparedVideo
-    ? preparedVideo.videoMimeType
-    : preparedImage?.mimeType || 'image/webp';
-
-  if (!baseType || !baseBlob) {
-    throw new Error('Photo ou vidéo manquante pour la fusion.');
-  }
 
   let currentPct = 1;
   const emitPct = (pct: number) => {
@@ -2036,19 +2629,54 @@ export async function mergeAndUploadStoryMedia(options: {
     onProgress?.(currentPct);
   };
 
+  let baseBlob = preparedVideo ? preparedVideo.videoBlob : preparedImage?.blob;
+  let baseMime = preparedVideo
+    ? preparedVideo.videoMimeType
+    : preparedImage?.mimeType || 'image/webp';
+
+  if (
+    preparedVideo &&
+    (preparedVideo.wasTrimmed ||
+      preparedVideo.videoBlob.size > MAX_VIDEO_OUTPUT_BYTES ||
+      (preparedVideo.originalDurationSeconds ?? preparedVideo.durationSeconds) >
+        MAX_VIDEO_DURATION_SECONDS)
+  ) {
+    let compressedClient = clientCompressionCache.get(preparedVideo) ?? null;
+    if (!clientCompressionCache.has(preparedVideo)) {
+      compressedClient = await compressVideoInBrowser(
+        preparedVideo,
+        (pct) => emitPct(Math.round(pct * 0.7)),
+        onStatus,
+        signal,
+        MAX_VIDEO_DURATION_SECONDS
+      );
+      clientCompressionCache.set(preparedVideo, compressedClient);
+    }
+    if (compressedClient) {
+      baseBlob = compressedClient.blob;
+      baseMime = compressedClient.mimeType;
+    }
+  }
+
+  if (!baseType || !baseBlob) {
+    throw new Error('Photo ou vidéo manquante pour la fusion.');
+  }
+
   const totalBytes = baseBlob.size + preparedAudio.audioBlob.size;
   let baseUploadedBytes = 0;
   let audioUploadedBytes = 0;
+  const uploadPhaseStart = Math.max(2, currentPct);
+  const uploadPhaseSpan = Math.max(10, 65 - uploadPhaseStart);
   const updateUploadProgress = () => {
     const ratio = totalBytes > 0 ? Math.min(1, (baseUploadedBytes + audioUploadedBytes) / totalBytes) : 1;
-    emitPct(2 + ratio * 63);
+    emitPct(uploadPhaseStart + ratio * uploadPhaseSpan);
     onStatus?.(
       `Envoi ${baseType === 'image' ? 'photo' : 'vidéo'} + musique (${Math.round(ratio * 100)}%)...`
     );
   };
 
   onStatus?.(`Envoi ${baseType === 'image' ? 'de la photo' : 'de la vidéo'} et de la musique...`);
-  emitPct(2);
+  emitPct(uploadPhaseStart);
 
   const [baseStaged, audioStaged] = await Promise.all([
     stageBlobOnServer({
@@ -2204,6 +2832,9 @@ export async function mergeAndUploadStoryMedia(options: {
   }
 
   throw new Error('La fusion de la musique a pris trop de temps.');
+  } finally {
+    releaseTrack();
+  }
 }
 
 const prefetchedVideoUrls = new Set<string>();

@@ -379,7 +379,7 @@ async function uploadToServerFallbackSw(blob, mimeType, folder, job, signal, onP
         totalBytes: blob.size,
         compressVideo: true,
         generateThumbnail: folder === 'videos' && !job.uploadedThumbnailUrl && !job.thumbnailBlob,
-        maxDurationSeconds: 60,
+        maxDurationSeconds: 30,
       }),
       signal,
     }, 15000);
@@ -719,7 +719,7 @@ async function uploadToFirebaseStorageSw(blob, mimeType, folder, job, signal, on
   if (signal?.aborted || (await isJobCanceled(job.id))) {
     throw createCancelError();
   }
-  const contentType = mimeType || (folder === 'videos' ? 'video/mp4' : 'image/webp');
+  const contentType = mimeType || (folder === 'videos' ? 'video/mp4' : 'image/jpeg');
   if (swFirebaseStorageUnavailable) {
     return uploadToServerFallbackSw(blob, contentType, folder, job, signal, onProgress);
   }
@@ -727,7 +727,7 @@ async function uploadToFirebaseStorageSw(blob, mimeType, folder, job, signal, on
     (job.firebaseConfig && job.firebaseConfig.storageBucket) ||
     'gen-lang-client-0987257069.firebasestorage.app';
   const authorUid = (job.payload && job.payload.authorUid) || 'anonymous';
-  const ext = inferExtFromMimeSw(mimeType, folder === 'videos' ? 'mp4' : 'webp');
+  const ext = inferExtFromMimeSw(mimeType, folder === 'videos' ? 'mp4' : 'jpg');
   const rand = Math.random().toString(36).slice(2, 10);
   const objectPath =
     (folder === 'videos' && job.uploadObjectPath) ||
@@ -951,7 +951,7 @@ function buildFirestoreFields(job) {
     const safeCategory = rawCategory.length >= 2 ? rawCategory : 'Électricité';
     const rawTitle = String(p.title || '').trim().slice(0, 120);
     const safeTitle = rawTitle.length >= 2 ? rawTitle : `Démonstration ${safeCategory} · ${safeCity}`;
-    const safeDurationSeconds = Math.min(60, Math.max(0, Math.round(Number(job.durationSeconds || 0))));
+    const safeDurationSeconds = Math.min(30, Math.max(0, Math.round(Number(job.durationSeconds || 0))));
     return {
       authorUid: { stringValue: String(p.authorUid || '') },
       authorName: { stringValue: safeAuthor },

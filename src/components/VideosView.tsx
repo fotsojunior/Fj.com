@@ -974,7 +974,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
         return;
       }
     } else if (!preparedVideo) {
-      setErrorMsg('Veuillez sélectionner une vidéo (60 s max · 60 Mo max) avant de publier.');
+      setErrorMsg('Veuillez sélectionner une vidéo (coupée à 30 s · max 20 Mo) avant de publier.');
       return;
     }
 
@@ -2547,7 +2547,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
               Publier sur FJ Cameroun
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              Publiez un texte ou une annonce, partagez vos interventions en vidéo (60 s · 60 Mo max), jusqu&apos;à 5 photos de chantier ou matériel, ou une story 24 h visible partout au Cameroun.
+              Publiez un texte ou une annonce, partagez vos interventions en vidéo (coupée automatiquement à 30 s · 20 Mo max), jusqu&apos;à 5 photos de chantier ou matériel, ou une story 24 h visible partout au Cameroun.
             </p>
           </div>
         </aside>
@@ -2612,7 +2612,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                   Publier une vidéo
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-300">
-                  Démonstration ou chantier (60 s · 60 Mo max · visible dans le fil)
+                  Démonstration ou chantier (coupe auto à 30 s · 20 Mo max)
                 </p>
               </div>
             </button>
@@ -3490,7 +3490,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                             Ajouter une vidéo
                           </span>
                           <span className="text-[11px] text-slate-500 dark:text-slate-300">
-                            Galerie, caméra ou fichiers · MP4, MOV, WebM, MKV (60 s / 60 Mo max)
+                            Galerie, caméra ou fichiers · MP4, MOV, WebM, MKV (coupe auto à 30 s · max 20 Mo)
                           </span>
                           <input
                             type="file"
@@ -3550,9 +3550,18 @@ export const VideosView: React.FC<VideosViewProps> = ({
 
                               <div className="flex items-center gap-2.5 shrink-0">
                                 {uploadPercent !== null && uploadPercent < 100 && (
-                                  <span className="text-[11px] font-extrabold tabular-nums text-[#2563EB] dark:text-blue-300">
-                                    {uploadPercent}%
-                                  </span>
+                                  <>
+                                    <span className="text-[11px] font-extrabold tabular-nums text-[#2563EB] dark:text-blue-300">
+                                      {uploadPercent}%
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => clearVideoSelection(true)}
+                                      className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 dark:text-rose-200 dark:border-rose-400/30 text-[11px] font-semibold cursor-pointer transition-colors"
+                                    >
+                                      Annuler
+                                    </button>
+                                  </>
                                 )}
                                 <label className="text-xs font-semibold text-[#2563EB] dark:text-blue-300 hover:underline cursor-pointer">
                                   Changer
@@ -3567,10 +3576,10 @@ export const VideosView: React.FC<VideosViewProps> = ({
                             </div>
 
                             {uploadPercent !== null && uploadPercent < 100 && (
-                              <div className="h-1.5 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+                              <div className="h-2 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
                                 <div
                                   className="h-full bg-[#2563EB] dark:bg-blue-400 transition-all duration-200"
-                                  style={{ width: `${Math.max(4, uploadPercent)}%` }}
+                                  style={{ width: `${Math.max(2, uploadPercent)}%` }}
                                 />
                               </div>
                             )}

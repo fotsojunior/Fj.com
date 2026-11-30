@@ -67,7 +67,7 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 import { PhotoLightboxModal, type LightboxPhoto } from './components/PhotoLightboxModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { CategoryIcon, SegmentedStoryRing, StoryAvatarVisual } from './components/StoryAvatarVisual';
+import { CategoryIcon, StoryAvatarVisual } from './components/StoryAvatarVisual';
 import { StoryViewerModal, type StoryGroup } from './components/StoryViewerModal';
 import {
   CAMEROON_CITIES,
@@ -109,6 +109,7 @@ import {
   isUploadAbortError,
   MAX_VIDEO_DURATION_SECONDS,
   mergeAndUploadStoryMedia,
+  subscribeActiveMediaUploads,
   uploadCompressedMedia,
   uploadPreparedVideoMedia,
   type VideoPreuploadController,
@@ -412,7 +413,16 @@ export default function App() {
   const [selectedCategory, setSelectedCategory] = useState<string>('Toutes');
   const [categoryGroup, setCategoryGroup] = useState<'Tous' | 'Technique' | 'Artisanat'>('Tous');
   const [showAllCategories, setShowAllCategories] = useState(false);
-  const [storyFilter, setStoryFilter] = useState<'tous' | 'abonnements'>('tous');
+  const [brokenMediaUrls, setBrokenMediaUrls] = useState<Set<string>>(() => new Set());
+
+  const markMediaUrlBroken = useCallback((url: string) => {
+    setBrokenMediaUrls((prev) => {
+      if (prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.add(url);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     try {
@@ -578,6 +588,7 @@ export default function App() {
   } | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [publishTasks, setPublishTasks] = useState<BackgroundPublishTask[]>([]);
+  const [activeMediaUploadCount, setActiveMediaUploadCount] = useState(0);
 
   const resultsSectionRef = useRef<HTMLDivElement | null>(null);
   const liveAlertTimerRef = useRef<number | null>(null);
@@ -691,6 +702,7 @@ export default function App() {
       msg.includes('réseau') ||
       msg.includes('network') ||
       msg.includes('connexion') ||
+      msg.includes('micro-coupure') ||
       msg.includes('failed to fetch') ||
       msg.includes('offline') ||
       msg.includes('délai') ||
@@ -700,6 +712,66 @@ export default function App() {
 
   const publishTasksRef = useRef<BackgroundPublishTask[]>(publishTasks);
   publishTasksRef.current = publishTasks;
+
+  useEffect(() => {
+    return subscribeActiveMediaUploads((count) => {
+      setActiveMediaUploadCount(count);
+    });
+  }, []);
+
+  const hasOngoingUpload =
+    activeMediaUploadCount > 0 || publishTasks.some((t) => t.state === 'running');
+
+  useEffect(() => {
+    if (!hasOngoingUpload || typeof window === 'undefined') return;
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+      return '';
+    };
+
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    let wakeLockSentinel: { release: () => Promise<void> } | null = null;
+    let released = false;
+
+    const requestWakeLock = async () => {
+      if (released || document.visibilityState !== 'visible') return;
+      const navWithWakeLock = navigator as Navigator & {
+        wakeLock?: {
+          request: (type: 'screen') => Promise<{ release: () => Promise<void> }>;
+        };
+      };
+      if (!navWithWakeLock.wakeLock || typeof navWithWakeLock.wakeLock.request !== 'function') {
+        return;
+      }
+      try {
+        wakeLockSentinel = await navWithWakeLock.wakeLock.request('screen');
+      } catch {
+        // Wake Lock may be unavailable or denied on battery-saver mode; beforeunload still protects tab close.
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && !wakeLockSentinel) {
+        void requestWakeLock();
+      }
+    };
+
+    void requestWakeLock();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      released = true;
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (wakeLockSentinel) {
+        void wakeLockSentinel.release().catch(() => {});
+        wakeLockSentinel = null;
+      }
+    };
+  }, [hasOngoingUpload]);
 
   // Listen for Service Worker Background Sync progress / completion and restore queued jobs on reopen
   useEffect(() => {
@@ -1235,7 +1307,7 @@ export default function App() {
             videoBlob: preuploadResult ? null : payload.preparedVideo?.videoBlob || null,
             videoMimeType: payload.preparedVideo?.videoMimeType || 'video/mp4',
             thumbnailBlob: preuploadResult ? null : payload.preparedVideo?.thumbnailBlob || null,
-            thumbnailMimeType: payload.preparedVideo?.thumbnailMimeType || 'image/webp',
+            thumbnailMimeType: payload.preparedVideo?.thumbnailMimeType || 'image/jpeg',
             imageBlob: null,
             imageMimeType: '',
             uploadedVideoUrl: preuploadResult ? preuploadResult.videoUrl : '',
@@ -1624,7 +1696,7 @@ export default function App() {
             videoBlob: preuploadResult ? null : payload.preparedVideo?.videoBlob || null,
             videoMimeType: payload.preparedVideo?.videoMimeType || 'video/mp4',
             thumbnailBlob: preuploadResult ? null : payload.preparedVideo?.thumbnailBlob || null,
-            thumbnailMimeType: payload.preparedVideo?.thumbnailMimeType || 'image/webp',
+            thumbnailMimeType: payload.preparedVideo?.thumbnailMimeType || 'image/jpeg',
             imageBlob: payload.preparedImage?.blob || null,
             imageMimeType: payload.preparedImage?.mimeType || 'image/webp',
             audioBlob: payload.preparedAudio?.audioBlob || null,
@@ -3033,20 +3105,13 @@ export default function App() {
     [remoteStories, storyNowMs]
   );
 
-  const allStories = useMemo(() => {
-    if (storyFilter === 'abonnements') {
-      return activeStories.filter((s) => followedIds.has(s.authorUid));
-    }
-    return activeStories;
-  }, [activeStories, storyFilter, followedIds]);
-
   const storyGroups = useMemo<StoryGroup[]>(() => {
     const techMap = new Map<string, TechnicianProfile>();
     for (const t of allTechnicians) {
       techMap.set(t.uid, t);
     }
     const byAuthor = new Map<string, StoryGroup>();
-    for (const story of allStories) {
+    for (const story of activeStories) {
       const existing = byAuthor.get(story.authorUid);
       if (existing) {
         existing.stories.push(story);
@@ -3080,7 +3145,7 @@ export default function App() {
     });
 
     return groups;
-  }, [allStories, allTechnicians, currentUser, seenStoryIds]);
+  }, [activeStories, allTechnicians, currentUser, seenStoryIds]);
 
   const visibleCategories = useMemo(
     () =>
@@ -3547,9 +3612,6 @@ export default function App() {
     { id: 'compte', label: 'Compte', icon: <UserIcon className="w-5 h-5" /> },
   ];
 
-  const activeCitySubtitle =
-    selectedCity === 'Toutes les villes' ? 'Bertoua' : selectedCity;
-
   return (
     <MotionConfig reducedMotion="user">
     <div className="min-h-screen overflow-x-hidden bg-slate-50 text-slate-900 dark:bg-gradient-to-b dark:from-[#0B1A36] dark:via-[#0F2043] dark:to-[#09152C] dark:text-white pb-24 md:pb-12 transition-colors duration-200">
@@ -3836,108 +3898,6 @@ export default function App() {
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             className="space-y-8"
           >
-            {/* Histoires Section */}
-            <section aria-label="Histoires" className="space-y-4">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-tight">
-                    Histoires
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-[#8FA3C7] truncate mt-0.5">
-                    Visibles 24 h à {activeCitySubtitle} et par vos abonnements
-                  </p>
-                </div>
-
-                {/* Tous | Abonnements segmented toggle */}
-                <div className="flex items-center p-1 rounded-xl bg-white border border-slate-200 shadow-xs dark:bg-[#14274E] dark:border-white/10 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setStoryFilter('tous')}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      storyFilter === 'tous'
-                        ? 'bg-[#2563EB] text-white shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
-                    }`}
-                  >
-                    Tous
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStoryFilter('abonnements')}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      storyFilter === 'abonnements'
-                        ? 'bg-[#2563EB] text-white shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
-                    }`}
-                  >
-                    Abonnements
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-4 overflow-x-auto no-scrollbar pb-1">
-                {/* Mon histoire */}
-                <button
-                  type="button"
-                  onClick={() => setCreateStoryOpen(true)}
-                  className="flex flex-col items-center shrink-0 group cursor-pointer"
-                >
-                  <div
-                    className={`w-[62px] h-[62px] rounded-full border-2 border-dashed border-[#2563EB] bg-blue-50 group-hover:bg-blue-100 dark:bg-[#112244] dark:group-hover:bg-[#173061] flex items-center justify-center transition-colors ${
-                      publishTasks.some((t) => t.kind === 'story' && t.state === 'running')
-                        ? 'ring-2 ring-blue-500 ring-offset-2 ring-offset-white dark:ring-offset-[#09152B] animate-pulse'
-                        : ''
-                    }`}
-                  >
-                    <Plus className="w-5 h-5 text-blue-600 dark:text-[#60A5FA]" />
-                  </div>
-                  <span className="text-xs text-slate-600 dark:text-slate-300 mt-1.5 whitespace-nowrap">
-                    Mon histoire
-                  </span>
-                </button>
-
-                {storyGroups.length === 0 ? (
-                  <div className="flex items-center px-4 py-3 rounded-2xl bg-white border border-slate-200 text-slate-600 dark:bg-[#122449] dark:border-white/10 text-xs dark:text-slate-300">
-                    {storyFilter === 'abonnements'
-                      ? 'Abonnez-vous à des techniciens pour voir leurs histoires ici.'
-                      : 'Aucune histoire publiée pour le moment. Publiez la première !'}
-                  </div>
-                ) : (
-                  storyGroups.map((group) => {
-                    const seenFlags = group.stories.map((s) => seenStoryIds.has(s.id));
-                    const isMine = Boolean(currentUser && group.authorUid === currentUser.uid);
-                    const allSeen = seenFlags.every(Boolean);
-                    return (
-                      <button
-                        key={group.authorUid}
-                        type="button"
-                        onClick={() => setActiveStoryAuthorUid(group.authorUid)}
-                        className="flex flex-col items-center shrink-0 group cursor-pointer"
-                      >
-                        <SegmentedStoryRing seenFlags={seenFlags}>
-                          <StoryAvatarVisual
-                            name={group.authorName}
-                            avatarUrl={group.authorAvatarUrl}
-                            variant={group.stories[0]?.variant}
-                            size="md"
-                          />
-                        </SegmentedStoryRing>
-                        <span
-                          className={`text-xs mt-1 max-w-[74px] truncate ${
-                            allSeen
-                              ? 'text-slate-400 dark:text-slate-400'
-                              : 'text-slate-900 dark:text-slate-100 font-medium'
-                          }`}
-                        >
-                          {isMine ? 'Votre statut' : group.authorName}
-                        </span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            </section>
-
             {/* Hero Section */}
             <section className="space-y-5">
               <div className="space-y-3">
@@ -4248,17 +4208,6 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      setAccountSubTab('profile');
-                      setActiveTab('compte');
-                    }}
-                    className="min-h-[42px] px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <HardHat className="w-3.5 h-3.5" />
-                    Devenir technicien
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
                       const targetTech =
                         filteredTechnicians[0]?.tech || allTechnicians[0];
                       if (!targetTech) {
@@ -4369,7 +4318,9 @@ export default function App() {
                     const isOwnTech = Boolean(currentUser && currentUser.uid === tech.uid);
                     const isListDesktop = techViewMode === 'list';
                     const safeAvatar = sanitizeMediaUrl(tech.avatarUrl);
-                    const safePhotos = (tech.mediaUrls || []).map(sanitizeMediaUrl).filter(Boolean);
+                    const safePhotos = (tech.mediaUrls || [])
+                      .map(sanitizeMediaUrl)
+                      .filter((url) => Boolean(url) && !brokenMediaUrls.has(url));
                     const waHref = buildWhatsAppUrl(
                       tech.whatsappPhone,
                       `Bonjour ${tech.name}, je vous contacte depuis FJ Cameroun pour un service de ${tech.specialty} à ${tech.city}.`
@@ -4466,6 +4417,7 @@ export default function App() {
                                     alt={`${tech.name}, ${tech.specialty} à ${tech.city} — aperçu`}
                                     loading="lazy"
                                     decoding="async"
+                                    onError={() => markMediaUrlBroken(safePhotos[0])}
                                     className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                                   />
                                   {safePhotos.length > 1 && (
@@ -4547,6 +4499,7 @@ export default function App() {
                                     alt={`${tech.name}, ${tech.specialty} à ${tech.city} — réalisation ${idx + 1}`}
                                     loading="lazy"
                                     decoding="async"
+                                    onError={() => markMediaUrlBroken(url)}
                                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                   />
                                   <span className="absolute top-2 right-2 w-7 h-7 rounded-lg bg-black/60 text-white flex items-center justify-center">

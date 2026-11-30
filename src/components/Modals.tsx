@@ -195,7 +195,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
     setPhotoDurationSeconds(0);
   };
 
-  const clearMedia = () => {
+  const clearMedia = (notifyCancel = false) => {
     mediaSelectionTokenRef.current += 1;
     videoPreuploadRef.current?.abort();
     videoPreuploadRef.current = null;
@@ -209,6 +209,9 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
     setPreparedVideo(null);
     setMediaStatus('');
     setUploadPercent(null);
+    if (notifyCancel) {
+      setErrorMsg('Envoi de la vidéo annulé.');
+    }
   };
 
   const handleAudioChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -392,7 +395,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
           );
         }
       } else {
-        setErrorMsg('Choisissez une photo ou une vidéo (max 60 s · 60 Mo).');
+        setErrorMsg('Choisissez une photo ou une vidéo (coupée à 30 s · max 20 Mo).');
       }
     } catch (err) {
       if (mediaSelectionTokenRef.current === token) {
@@ -554,7 +557,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
               Créer une story (24 h)
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-300 mt-0.5">
-              Photo, vidéo (60 s / 60 Mo max) ou statut texte
+              Photo, vidéo (coupe auto 30 s / 20 Mo max) ou statut texte
             </p>
           </div>
           <button
@@ -687,7 +690,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                           ? preparedVideo.durationSeconds
                           : photoDurationSeconds > 0
                             ? photoDurationSeconds
-                            : 60;
+                            : MAX_VIDEO_DURATION_SECONDS;
                       if (el.currentTime >= audioStartSeconds + maxWindow) {
                         el.pause();
                         setIsAudioPreviewPlaying(false);
@@ -706,7 +709,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                       Ajouter une photo ou une vidéo
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-slate-300">
-                      Galerie, caméra ou Google Drive · Photo ou vidéo (60 s / 60 Mo max)
+                      Galerie, caméra ou Google Drive · Photo ou vidéo (coupe auto à 30 s · max 20 Mo)
                     </span>
                     <input
                       type="file"
@@ -740,7 +743,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={clearMedia}
+                          onClick={() => clearMedia(false)}
                           className="absolute top-2 right-2 w-8 h-8 rounded-full bg-black/75 hover:bg-black text-white flex items-center justify-center cursor-pointer shadow-md"
                           aria-label="Retirer la photo"
                           title="Retirer la photo"
@@ -783,7 +786,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={clearMedia}
+                          onClick={() => clearMedia(false)}
                           className="absolute top-2 right-2 w-8 h-8 rounded-full bg-black/75 hover:bg-black text-white flex items-center justify-center cursor-pointer shadow-md"
                           aria-label="Retirer la vidéo"
                           title="Retirer la vidéo"
@@ -816,9 +819,18 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
 
                         <div className="flex items-center gap-2.5 shrink-0">
                           {!preparedAudio && preparedVideo && uploadPercent !== null && uploadPercent < 100 && (
-                            <span className="text-[11px] font-extrabold tabular-nums text-[#2563EB] dark:text-blue-300">
-                              {uploadPercent}%
-                            </span>
+                            <>
+                              <span className="text-[11px] font-extrabold tabular-nums text-[#2563EB] dark:text-blue-300">
+                                {uploadPercent}%
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => clearMedia(true)}
+                                className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 dark:text-rose-200 dark:border-rose-400/30 text-[11px] font-semibold cursor-pointer transition-colors"
+                              >
+                                Annuler
+                              </button>
+                            </>
                           )}
                           <label className="text-xs font-semibold text-[#2563EB] dark:text-blue-300 hover:underline cursor-pointer">
                             Changer
@@ -833,10 +845,10 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                       </div>
 
                       {!preparedAudio && preparedVideo && uploadPercent !== null && uploadPercent < 100 && (
-                        <div className="h-1.5 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+                        <div className="h-2 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
                           <div
                             className="h-full bg-[#2563EB] dark:bg-blue-400 transition-all duration-200"
-                            style={{ width: `${Math.max(4, uploadPercent)}%` }}
+                            style={{ width: `${Math.max(2, uploadPercent)}%` }}
                           />
                         </div>
                       )}
@@ -950,7 +962,6 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                                   { label: 'Auto', value: 0 },
                                   { label: '15 s', value: 15 },
                                   { label: '30 s', value: 30 },
-                                  { label: '60 s', value: 60 },
                                 ].map((opt) => (
                                   <button
                                     key={opt.value}

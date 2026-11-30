@@ -468,24 +468,37 @@ async function runFfmpegCompression(
   probe: VideoProbeInfo,
   inputSizeBytes: number,
   onProgress: (pct: number) => void,
-  timeoutMs = FALLBACK_TRANSCODE_TIMEOUT_MS
+  timeoutMs = FALLBACK_TRANSCODE_TIMEOUT_MS,
+  maxDurationSeconds = 0
 ): Promise<void> {
   // Facebook-grade 720p H.264 Main +faststart streaming profile (fast on 2 vCPUs)
-  let crf = '24';
-  let maxrate = '1300k';
-  let bufsize = '2600k';
+  const effectiveDuration =
+    maxDurationSeconds > 0
+      ? probe.durationSeconds > 0
+        ? Math.min(maxDurationSeconds, probe.durationSeconds)
+        : maxDurationSeconds
+      : probe.durationSeconds;
 
-  if (probe.durationSeconds > 600) {
+  let crf = '24';
+  let maxrateKbps = 1300;
+
+  if (effectiveDuration > 600) {
     crf = '28';
-    maxrate = '600k';
-    bufsize = '1200k';
-  } else if (probe.durationSeconds > 180) {
+    maxrateKbps = 600;
+  } else if (effectiveDuration > 180) {
     crf = '26';
-    maxrate = '850k';
-    bufsize = '1700k';
+    maxrateKbps = 850;
   }
 
-  const use540p = probe.durationSeconds > 180;
+  if (effectiveDuration > 0) {
+    const budgetKbps = Math.floor((18 * 1024 * 1024 * 8) / (effectiveDuration * 1000)) - 100;
+    maxrateKbps = Math.max(350, Math.min(maxrateKbps, budgetKbps));
+  }
+
+  const maxrate = `${maxrateKbps}k`;
+  const bufsize = `${maxrateKbps * 2}k`;
+
+  const use540p = effectiveDuration > 180;
   const maxLongEdge = use540p ? 960 : 1280;
   const maxShortEdge = use540p ? 540 : 720;
   const vfFilters = [
@@ -501,6 +514,7 @@ async function runFfmpegCompression(
     '+discardcorrupt',
     '-i',
     inputPath,
+    ...(maxDurationSeconds > 0 ? ['-t', String(maxDurationSeconds)] : []),
     '-map',
     '0:v:0',
     '-map',
@@ -657,17 +671,17 @@ async function processUploadedVideoJob(jobId: string, session: UploadSession): P
       throw new Error('Aucune piste vidéo détectée dans ce fichier.');
     }
 
-    if (
+    const needsDurationTrim =
       session.maxDurationSeconds > 0 &&
-      probe.durationSeconds > session.maxDurationSeconds + 1
-    ) {
-      throw new Error(
-        `Cette vidéo dure ${Math.round(probe.durationSeconds)} s, ce qui dépasse la limite de ${session.maxDurationSeconds} s.`
-      );
-    }
+      (probe.durationSeconds <= 0 || probe.durationSeconds > session.maxDurationSeconds + 0.1);
+    const needsSizeReduction = inStat.size > 20 * 1024 * 1024;
 
-    const detectedDuration =
+    const rawDetectedDuration =
       probe.durationSeconds > 0 ? Math.max(1, Math.round(probe.durationSeconds)) : undefined;
+    const detectedDuration =
+      rawDetectedDuration && session.maxDurationSeconds > 0
+        ? Math.min(session.maxDurationSeconds, rawDetectedDuration)
+        : rawDetectedDuration;
 
     if (isBrowserDirectFormat) {
       const checkExt = session.inputExt === 'webm' ? 'webm' : 'mp4';
@@ -687,12 +701,17 @@ async function processUploadedVideoJob(jobId: string, session: UploadSession): P
       const needsUniversalTranscode =
         hasFfmpeg && Boolean(probe.videoCodec) && (!isUniversalVideoCodec || !isUniversalAudioCodec);
 
-      if (hasFfmpeg && (session.compressVideo || needsUniversalTranscode)) {
+      if (
+        hasFfmpeg &&
+        (session.compressVideo || needsUniversalTranscode || needsDurationTrim || needsSizeReduction)
+      ) {
         const minDim = probe.width > 0 && probe.height > 0 ? Math.min(probe.width, probe.height) : 9999;
         const maxDim = probe.width > 0 && probe.height > 0 ? Math.max(probe.width, probe.height) : 9999;
         const isWithin720pRes = minDim <= 720 && maxDim <= 1280;
         const alreadyCompact =
           !needsUniversalTranscode &&
+          !needsDurationTrim &&
+          !needsSizeReduction &&
           isWithin720pRes &&
           (probe.fps === 0 || probe.fps <= 32) &&
           (inStat.size <= 3 * 1024 * 1024 ||
@@ -708,15 +727,20 @@ async function processUploadedVideoJob(jobId: string, session: UploadSession): P
               (pct) => {
                 job.progress = pct;
               },
-              FALLBACK_TRANSCODE_TIMEOUT_MS
+              FALLBACK_TRANSCODE_TIMEOUT_MS,
+              session.maxDurationSeconds
             );
             const outStat = await fs.promises.stat(outPath);
             if (
               outStat.size > 0 &&
-              (needsUniversalTranscode || !isWithin720pRes || outStat.size < inStat.size * 0.96)
+              (needsUniversalTranscode ||
+                needsDurationTrim ||
+                needsSizeReduction ||
+                !isWithin720pRes ||
+                outStat.size < inStat.size * 0.96)
             ) {
               const thumbnailUrl = session.generateThumbnail
-                ? await generateServerThumbnail(outPath, probe.durationSeconds)
+                ? await generateServerThumbnail(outPath, detectedDuration || probe.durationSeconds)
                 : undefined;
               await fs.promises.unlink(session.partPath).catch(() => {});
               job.status = 'done';
@@ -732,7 +756,7 @@ async function processUploadedVideoJob(jobId: string, session: UploadSession): P
             await fs.promises.unlink(outPath).catch(() => {});
           } catch (transErr) {
             await fs.promises.unlink(outPath).catch(() => {});
-            if (needsUniversalTranscode) {
+            if (needsUniversalTranscode || needsDurationTrim || needsSizeReduction) {
               throw transErr;
             }
           }
@@ -1122,12 +1146,6 @@ async function processStoryMergeJob(
     if (!probe.videoCodec) {
       throw new Error('Aucune piste vidéo détectée dans ce fichier.');
     }
-    if (probe.durationSeconds > MAX_STORY_DURATION_SECONDS + 1) {
-      throw new Error(
-        `Cette vidéo dure ${Math.round(probe.durationSeconds)} s, ce qui dépasse la limite de ${MAX_STORY_DURATION_SECONDS} s.`
-      );
-    }
-
     const targetDuration = Math.min(
       MAX_STORY_DURATION_SECONDS,
       Math.max(1, probe.durationSeconds || 15)
@@ -1138,6 +1156,8 @@ async function processStoryMergeJob(
     const minDim = probe.width > 0 && probe.height > 0 ? Math.min(probe.width, probe.height) : 9999;
     const maxDim = probe.width > 0 && probe.height > 0 ? Math.max(probe.width, probe.height) : 9999;
     const canCopyVideo =
+      probe.durationSeconds > 0 &&
+      probe.durationSeconds <= MAX_STORY_DURATION_SECONDS + 0.1 &&
       probe.videoCodec === 'h264' &&
       (!probe.pixFmt || probe.pixFmt === 'yuv420p' || probe.pixFmt === 'yuvj420p') &&
       minDim <= 720 &&
