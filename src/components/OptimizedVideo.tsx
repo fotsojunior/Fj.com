@@ -198,19 +198,7 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
     if (!effectiveSrc) return;
     setHasError(true);
     setIsBuffering(false);
-    if (effectiveSrc.startsWith('/api/media/')) {
-      void fetch(effectiveSrc, { method: 'HEAD', cache: 'no-store' })
-        .then((resp) => {
-          if (resp.status === 404) {
-            setErrorReason('missing');
-          } else {
-            setErrorReason('playback');
-          }
-        })
-        .catch(() => setErrorReason('playback'));
-    } else {
-      setErrorReason('playback');
-    }
+    setErrorReason('playback');
   };
 
   return (

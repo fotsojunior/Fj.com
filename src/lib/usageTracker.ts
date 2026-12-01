@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
-import type { User } from 'firebase/auth';
+import type { AppUser as User } from './supabase';
 import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { db, isFirestoreOfflineError } from './firebase';
+import { auth as firebaseAuth, db, isFirestoreOfflineError } from './firebase';
 import { getTimestampMillis } from './notifications';
 import { sanitizeMediaUrl } from './url';
 import type { UserAccount } from '../types';
@@ -76,7 +76,7 @@ export function useUserUsageTracker(
   const accRef = useRef<UsageAccumulator | null>(null);
 
   useEffect(() => {
-    if (!currentUser || !currentUser.emailVerified) {
+    if (!currentUser || !currentUser.emailVerified || firebaseAuth.currentUser?.uid !== currentUser.uid) {
       accRef.current = null;
       return;
     }
@@ -265,7 +265,7 @@ export function useUserUsageTracker(
   useEffect(() => {
     const acc = accRef.current;
     const user = userRef.current;
-    if (!acc || !acc.hydrated || !acc.docExists || acc.flushing || !user || !user.emailVerified) {
+    if (!acc || !acc.hydrated || !acc.docExists || acc.flushing || !user || !user.emailVerified || firebaseAuth.currentUser?.uid !== user.uid) {
       return;
     }
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;

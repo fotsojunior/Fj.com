@@ -1,4 +1,4 @@
-import type { User } from 'firebase/auth';
+import type { AppUser as User } from './supabase';
 
 export const ADMIN_EMAIL = 'fotsojunior756@gmail.com';
 

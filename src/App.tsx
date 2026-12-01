@@ -1,5 +1,4 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   collection,
@@ -80,15 +79,27 @@ import {
   trackAnalyticsEvent,
 } from './lib/consentAnalytics';
 import {
-  auth,
+  auth as firebaseAuth,
   db,
   handleFirestoreError,
   isFirestoreOfflineError,
   OperationType,
-  signInWithGoogle,
-  signOutUser,
   testConnection,
 } from './lib/firebase';
+import {
+  createSupabasePost,
+  createSupabaseStatut,
+  deleteSupabaseStatut,
+  fetchActiveSupabaseStatuts,
+  fetchSupabasePostById,
+  fetchSupabasePosts,
+  mapSupabaseUser,
+  signInWithGoogle,
+  signOutUser,
+  supabase,
+  upsertUserProfile,
+  type AppUser as User,
+} from './lib/supabase';
 import {
   consumeTopBackHandler,
   getBackStackCount,
@@ -959,6 +970,32 @@ export default function App() {
     };
   }, [cancelBackgroundPublish, schedulePublishTaskDismiss, showToast, updatePublishTask]);
 
+  const refreshSupabasePosts = useCallback(
+    async (limitOverride?: number) => {
+      const targetLimit = limitOverride ?? videosLimit;
+      try {
+        const nextVideos = await fetchSupabasePosts(targetLimit);
+        knownVideoIdsRef.current = new Set(nextVideos.map((v) => v.id));
+        setRemoteVideos(nextVideos);
+        setHasMoreVideos(nextVideos.length >= targetLimit);
+      } catch (err) {
+        console.error('Supabase posts load error:', err);
+      } finally {
+        setLoadingMoreVideos(false);
+      }
+    },
+    [videosLimit]
+  );
+
+  const refreshSupabaseStatuts = useCallback(async () => {
+    try {
+      const items = await fetchActiveSupabaseStatuts(60);
+      setRemoteStories(items);
+    } catch (err) {
+      console.error('Supabase statuts load error:', err);
+    }
+  }, []);
+
   const startBackgroundVideoPublish = useCallback(
     (payload: BackgroundVideoPublishPayload) => {
       const taskId = `pub_video_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -1052,9 +1089,6 @@ export default function App() {
             onProgress(75);
             onStatus('Publication sur FJ Cameroun...');
 
-            const safeAuthorName =
-              payload.authorName.trim().length >= 2 ? payload.authorName.trim().slice(0, 80) : 'Membre FJ';
-            const safeAuthorAvatarUrl = sanitizeMediaUrl(payload.authorAvatarUrl).slice(0, 1000);
             const safeCity =
               payload.city.trim().length >= 2 ? payload.city.trim().slice(0, 50) : 'Bertoua';
             const safeCategory =
@@ -1063,32 +1097,18 @@ export default function App() {
               payload.title.trim().length >= 2
                 ? payload.title.trim().slice(0, 120)
                 : `Publication ${safeCategory} · ${safeCity}`;
-            const safeSteps = Array.isArray(payload.steps)
-              ? payload.steps.map((s) => String(s || '').trim().slice(0, 160)).filter(Boolean).slice(0, 6)
-              : [];
+            const caption =
+              safeTitle && safeTitle !== safeSummary
+                ? `${safeTitle}\n${safeSummary}`
+                : safeSummary;
 
-            await setDoc(doc(db, 'videos', docId), {
-              authorUid: payload.authorUid,
-              authorName: safeAuthorName,
-              authorAvatarUrl: safeAuthorAvatarUrl,
-              whatsappPhone: payload.whatsappPhone.slice(0, 30),
-              title: safeTitle,
-              city: safeCity,
-              category: safeCategory,
-              duration: 'Texte',
-              durationSeconds: 0,
-              summary: safeSummary,
-              steps: safeSteps,
+            await createSupabasePost({
+              userId: payload.authorUid,
+              caption,
+              mediaUrl: '',
               mediaType: 'text',
-              postKind: 'text',
-              photoUrls: [],
-              videoUrl: '',
-              thumbnailUrl: '',
-              accentColor: (payload.accentColor || 'plain').slice(0, 20),
-              viewsCount: 0,
-              sharesCount: 0,
-              createdAt: serverTimestamp(),
             });
+            await refreshSupabasePosts();
 
             updatePublishTask(taskId, (t) => ({
               ...t,
@@ -1157,7 +1177,9 @@ export default function App() {
                     onProgress(Math.min(95, Math.round(5 + avg * 0.9)));
                   },
                   undefined,
-                  abortController.signal
+                  abortController.signal,
+                  'posts',
+                  `${docId}_${idx}.webp`
                 )
               )
             );
@@ -1178,11 +1200,6 @@ export default function App() {
             onProgress(98);
             onStatus('Publication sur FJ Cameroun...');
 
-            const safeAuthorName =
-              payload.authorName.trim().length >= 2 ? payload.authorName.trim().slice(0, 80) : 'Technicien FJ';
-            const safeAuthorAvatarUrl = sanitizeMediaUrl(payload.authorAvatarUrl).slice(0, 1000);
-            const safeCity =
-              payload.city.trim().length >= 2 ? payload.city.trim().slice(0, 50) : 'Bertoua';
             const safeCategory =
               payload.category.trim().length >= 2 ? payload.category.trim().slice(0, 50) : 'Électricité';
             const postKind: 'chantier' | 'materiel' =
@@ -1193,32 +1210,16 @@ export default function App() {
               payload.title.trim().length >= 2
                 ? payload.title.trim().slice(0, 120)
                 : `${defaultLabel} · ${safeCategory}`;
-            const safeSteps = Array.isArray(payload.steps)
-              ? payload.steps.map((s) => String(s || '').trim().slice(0, 160)).filter(Boolean).slice(0, 6)
-              : [];
+            const summaryText = payload.summary.trim().slice(0, 1500);
+            const caption = summaryText ? `${safeTitle}\n${summaryText}` : safeTitle;
 
-            await setDoc(doc(db, 'videos', docId), {
-              authorUid: payload.authorUid,
-              authorName: safeAuthorName,
-              authorAvatarUrl: safeAuthorAvatarUrl,
-              whatsappPhone: payload.whatsappPhone.slice(0, 30),
-              title: safeTitle,
-              city: safeCity,
-              category: safeCategory,
-              duration: `${safePhotoUrls.length} photo${safePhotoUrls.length > 1 ? 's' : ''}`.slice(0, 15),
-              durationSeconds: 0,
-              summary: payload.summary.trim().slice(0, 1500),
-              steps: safeSteps,
-              mediaType: 'photos',
-              postKind,
-              photoUrls: safePhotoUrls,
-              videoUrl: '',
-              thumbnailUrl: safePhotoUrls[0],
-              accentColor: (payload.accentColor || '#2563EB').slice(0, 20),
-              viewsCount: 0,
-              sharesCount: 0,
-              createdAt: serverTimestamp(),
+            await createSupabasePost({
+              userId: payload.authorUid,
+              caption,
+              mediaUrl: safePhotoUrls[0],
+              mediaType: 'image',
             });
+            await refreshSupabasePosts();
 
             updatePublishTask(taskId, (t) => ({
               ...t,
@@ -1278,7 +1279,11 @@ export default function App() {
 
       void (async () => {
         try {
-          const freshToken = (await auth.currentUser?.getIdToken().catch(() => '')) || '';
+          const freshToken =
+            (await supabase.auth
+              .getSession()
+              .then(({ data }) => data.session?.access_token || '')
+              .catch(() => '')) || '';
           if (canceledPublishIdsRef.current.has(taskId) || abortController.signal.aborted) {
             return;
           }
@@ -1396,7 +1401,10 @@ export default function App() {
                       payload.preparedVideo,
                       onProgress,
                       onStatus,
-                      abortController.signal
+                      abortController.signal,
+                      MAX_VIDEO_DURATION_SECONDS,
+                      'posts',
+                      `${docId}.mp4`
                     );
                     thumbnailUrl = uploaded.thumbnailUrl;
                     videoUrl = uploaded.videoUrl;
@@ -1409,7 +1417,10 @@ export default function App() {
                     payload.preparedVideo,
                     onProgress,
                     onStatus,
-                    abortController.signal
+                    abortController.signal,
+                    MAX_VIDEO_DURATION_SECONDS,
+                    'posts',
+                    `${docId}.mp4`
                   );
                   thumbnailUrl = uploaded.thumbnailUrl;
                   videoUrl = uploaded.videoUrl;
@@ -1458,9 +1469,6 @@ export default function App() {
                 throw new Error('La vidéo est requise pour finaliser la publication.');
               }
 
-              const safeAuthorName =
-                payload.authorName.trim().length >= 2 ? payload.authorName.trim().slice(0, 80) : 'Technicien FJ';
-              const safeAuthorAvatarUrl = sanitizeMediaUrl(payload.authorAvatarUrl).slice(0, 1000);
               const safeCity =
                 payload.city.trim().length >= 2 ? payload.city.trim().slice(0, 50) : 'Bertoua';
               const safeCategory =
@@ -1469,31 +1477,16 @@ export default function App() {
                 payload.title.trim().length >= 2
                   ? payload.title.trim().slice(0, 120)
                   : `Démonstration ${safeCategory} · ${safeCity}`;
-              const safeSteps = Array.isArray(payload.steps)
-                ? payload.steps.map((s) => String(s || '').trim().slice(0, 160)).filter(Boolean).slice(0, 6)
-                : [];
+              const summaryText = payload.summary.trim().slice(0, 1500);
+              const caption = summaryText ? `${safeTitle}\n${summaryText}` : safeTitle;
 
-              await setDoc(doc(db, 'videos', docId), {
-                authorUid: payload.authorUid,
-                authorName: safeAuthorName,
-                authorAvatarUrl: safeAuthorAvatarUrl,
-                whatsappPhone: payload.whatsappPhone.slice(0, 30),
-                title: safeTitle,
-                city: safeCity,
-                category: safeCategory,
-                duration: safeDurationLabel,
-                durationSeconds: safeDurationSeconds,
-                summary: payload.summary.trim().slice(0, 1500),
-                steps: safeSteps,
+              await createSupabasePost({
+                userId: payload.authorUid,
+                caption,
+                mediaUrl: sanitizeMediaUrl(videoUrl).slice(0, 1000),
                 mediaType: 'video',
-                postKind: 'video',
-                videoUrl: sanitizeMediaUrl(videoUrl).slice(0, 1000),
-                thumbnailUrl: sanitizeMediaUrl(thumbnailUrl).slice(0, 1000),
-                accentColor: (payload.accentColor || '#2563EB').slice(0, 20),
-                viewsCount: 0,
-                sharesCount: 0,
-                createdAt: serverTimestamp(),
               });
+              await refreshSupabasePosts();
 
               await deleteBgPublishJob(taskId);
 
@@ -1572,6 +1565,7 @@ export default function App() {
       cancelBackgroundPublish,
       dismissPublishTask,
       isTransientNetworkPublishError,
+      refreshSupabasePosts,
       schedulePublishTaskDismiss,
       showToast,
       updatePublishTask,
@@ -1667,7 +1661,11 @@ export default function App() {
 
       void (async () => {
         try {
-          const freshToken = (await auth.currentUser?.getIdToken().catch(() => '')) || '';
+          const freshToken =
+            (await supabase.auth
+              .getSession()
+              .then(({ data }) => data.session?.access_token || '')
+              .catch(() => '')) || '';
           if (canceledPublishIdsRef.current.has(taskId) || abortController.signal.aborted) {
             return;
           }
@@ -1801,7 +1799,9 @@ export default function App() {
                     payload.preparedImage.mimeType,
                     onProgress,
                     onStatus,
-                    abortController.signal
+                    abortController.signal,
+                    'statuts',
+                    `${docId}.webp`
                   ));
                 jobRecord.uploadedImageUrl = mediaUrl.slice(0, 1000);
                 jobRecord.imageBlob = null;
@@ -1832,7 +1832,10 @@ export default function App() {
                         payload.preparedVideo,
                         onProgress,
                         onStatus,
-                        abortController.signal
+                        abortController.signal,
+                        MAX_VIDEO_DURATION_SECONDS,
+                        'statuts',
+                        `${docId}.mp4`
                       );
                       thumbnailUrl = uploaded.thumbnailUrl;
                       mediaUrl = uploaded.videoUrl;
@@ -1848,7 +1851,10 @@ export default function App() {
                       payload.preparedVideo,
                       onProgress,
                       onStatus,
-                      abortController.signal
+                      abortController.signal,
+                      MAX_VIDEO_DURATION_SECONDS,
+                      'statuts',
+                      `${docId}.mp4`
                     );
                     thumbnailUrl = uploaded.thumbnailUrl;
                     mediaUrl = uploaded.videoUrl;
@@ -1887,21 +1893,12 @@ export default function App() {
                 return;
               }
 
-              await setDoc(doc(db, 'stories', docId), {
-                authorUid: payload.authorUid,
-                authorName: safeAuthorName,
-                authorAvatarUrl: safeAuthorAvatarUrl,
-                city: safeCity,
-                category: safeCategory,
-                title: safeTitle,
-                caption: safeCaption,
-                accentColor: safeAccentColor,
-                mediaType,
+              await createSupabaseStatut({
+                userId: payload.authorUid,
                 mediaUrl: sanitizeMediaUrl(mediaUrl).slice(0, 1000),
-                thumbnailUrl: sanitizeMediaUrl(thumbnailUrl).slice(0, 1000),
-                durationSeconds: resolvedDurationSeconds,
-                createdAt: serverTimestamp(),
+                mediaType,
               });
+              await refreshSupabaseStatuts();
 
               await deleteBgPublishJob(taskId);
 
@@ -1980,6 +1977,7 @@ export default function App() {
       cancelBackgroundPublish,
       dismissPublishTask,
       isTransientNetworkPublishError,
+      refreshSupabaseStatuts,
       schedulePublishTaskDismiss,
       showToast,
       updatePublishTask,
@@ -2160,53 +2158,14 @@ export default function App() {
     let active = true;
     void (async () => {
       try {
-        const snap = await getDoc(doc(db, 'videos', requestedVideoId));
+        const post = await fetchSupabasePostById(requestedVideoId);
         if (!active) return;
-        if (!snap.exists()) {
+        if (!post) {
           setRequestedVideoId(null);
           showToast('Vidéo introuvable ou retirée.');
           return;
         }
-        const data = snap.data();
-        const viewsCount = Number(data.viewsCount || 0);
-        const sharesCount = Number(data.sharesCount || 0);
-        setSharedExtraVideo({
-          id: snap.id,
-          authorUid: String(data.authorUid || ''),
-          authorName: String(data.authorName || ''),
-          authorAvatarUrl: String(data.authorAvatarUrl || ''),
-          whatsappPhone: String(data.whatsappPhone || ''),
-          technicianId: String(data.authorUid || ''),
-          title: String(data.title || ''),
-          city: String(data.city || ''),
-          category: String(data.category || ''),
-          duration: String(data.duration || '00:30'),
-          durationSeconds: Number(data.durationSeconds || 0),
-          viewsLabel: viewsCount > 0 ? `${viewsCount} vue${viewsCount > 1 ? 's' : ''}` : 'Nouveau',
-          viewsCount,
-          sharesCount,
-          summary: String(data.summary || ''),
-          steps: Array.isArray(data.steps) ? data.steps.map(String) : [],
-          mediaType:
-            (data.mediaType as VideoPost['mediaType']) ||
-            (Array.isArray(data.photoUrls) && data.photoUrls.length > 0
-              ? 'photos'
-              : String(data.videoUrl || '').trim()
-                ? 'video'
-                : 'text'),
-          postKind:
-            (data.postKind as VideoPost['postKind']) ||
-            (Array.isArray(data.photoUrls) && data.photoUrls.length > 0
-              ? 'chantier'
-              : String(data.videoUrl || '').trim()
-                ? 'video'
-                : 'text'),
-          photoUrls: Array.isArray(data.photoUrls) ? data.photoUrls.map(String) : [],
-          videoUrl: String(data.videoUrl || ''),
-          thumbnailUrl: String(data.thumbnailUrl || ''),
-          accentColor: String(data.accentColor || '#2563EB'),
-          createdAt: data.createdAt,
-        });
+        setSharedExtraVideo(post);
       } catch {
         if (active) {
           setRequestedVideoId(null);
@@ -2218,7 +2177,7 @@ export default function App() {
     };
   }, [requestedVideoId, remoteVideos, sharedExtraVideo, showToast]);
 
-  // Startup connection check, online/offline listeners & Auth listener
+  // Startup connection check, online/offline listeners & Supabase Google Auth listener
   useEffect(() => {
     let active = true;
     testConnection().then((ok) => {
@@ -2236,51 +2195,64 @@ export default function App() {
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setCurrentUser(user);
+    void supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!active) return;
+      const mapped = mapSupabaseUser(session?.user ?? null);
+      setCurrentUser(mapped);
       setAuthReady(true);
+      if (session?.user) {
+        void upsertUserProfile(session.user);
+      }
     });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!active) return;
+      const mapped = mapSupabaseUser(session?.user ?? null);
+      setCurrentUser(mapped);
+      setAuthReady(true);
+      if (session?.user) {
+        void upsertUserProfile(session.user);
+      }
+    });
+
     return () => {
       active = false;
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
-      unsub();
+      subscription.unsubscribe();
     };
   }, []);
 
-  // Public listeners (stories, reviews, shops, likes/comments preview)
+  // Supabase Realtime feed (posts & active 24h statuts)
   useEffect(() => {
-    const storiesQuery = query(collection(db, 'stories'), orderBy('createdAt', 'desc'), limit(60));
-    const unsubStories = onSnapshot(
-      storiesQuery,
-      (snap) => {
-        const items: StoryItem[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            authorUid: String(data.authorUid || ''),
-            authorName: String(data.authorName || ''),
-            authorAvatarUrl: String(data.authorAvatarUrl || ''),
-            city: String(data.city || ''),
-            category: String(data.category || ''),
-            title: String(data.title || ''),
-            caption: String(data.caption || ''),
-            accentColor: String(data.accentColor || '#2563EB'),
-            mediaType: (data.mediaType as StoryItem['mediaType']) || 'text',
-            mediaUrl: String(data.mediaUrl || ''),
-            thumbnailUrl: String(data.thumbnailUrl || ''),
-            durationSeconds: Number(data.durationSeconds || 0),
-            variant: 'default',
-            createdAt: data.createdAt,
-          };
-        });
-        setRemoteStories(items);
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'stories');
-      }
-    );
+    void refreshSupabaseStatuts();
+    const channel = supabase
+      .channel('fj-realtime-feed')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'posts' },
+        () => {
+          void refreshSupabasePosts();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'statuts' },
+        () => {
+          void refreshSupabaseStatuts();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [refreshSupabasePosts, refreshSupabaseStatuts]);
+
+  // Public listeners (reviews, shops, likes/comments preview)
+  useEffect(() => {
 
     const reviewsQuery = query(collection(db, 'reviews'), orderBy('createdAt', 'desc'), limit(100));
     const unsubReviews = onSnapshot(
@@ -2382,7 +2354,6 @@ export default function App() {
     );
 
     return () => {
-      unsubStories();
       unsubReviews();
       unsubShops();
       unsubVideoLikes();
@@ -2542,74 +2513,10 @@ export default function App() {
     };
   }, [companiesLimit]);
 
-  // Paginated public listener for videos
+  // Paginated Supabase loader for posts
   useEffect(() => {
-    const videosQuery = query(
-      collection(db, 'videos'),
-      orderBy('createdAt', 'desc'),
-      limit(videosLimit)
-    );
-    const unsubVideos = onSnapshot(
-      videosQuery,
-      (snap) => {
-        const nextVideos = snap.docs.map((d) => {
-          const data = d.data();
-          const viewsCount = Number(data.viewsCount || 0);
-          const sharesCount = Number(data.sharesCount || 0);
-          return {
-            id: d.id,
-            authorUid: String(data.authorUid || ''),
-            authorName: String(data.authorName || ''),
-            authorAvatarUrl: String(data.authorAvatarUrl || ''),
-            whatsappPhone: String(data.whatsappPhone || ''),
-            technicianId: String(data.authorUid || ''),
-            title: String(data.title || ''),
-            city: String(data.city || ''),
-            category: String(data.category || ''),
-            duration: String(data.duration || '02:30'),
-            durationSeconds: Number(data.durationSeconds || 0),
-            viewsLabel: viewsCount > 0 ? `${viewsCount} vue${viewsCount > 1 ? 's' : ''}` : 'Nouveau',
-            viewsCount,
-            sharesCount,
-            summary: String(data.summary || ''),
-            steps: Array.isArray(data.steps) ? data.steps.map(String) : [],
-            mediaType:
-              (data.mediaType as VideoPost['mediaType']) ||
-              (Array.isArray(data.photoUrls) && data.photoUrls.length > 0
-                ? 'photos'
-                : String(data.videoUrl || '').trim()
-                  ? 'video'
-                  : 'text'),
-            postKind:
-              (data.postKind as VideoPost['postKind']) ||
-              (Array.isArray(data.photoUrls) && data.photoUrls.length > 0
-                ? 'chantier'
-                : String(data.videoUrl || '').trim()
-                  ? 'video'
-                  : 'text'),
-            photoUrls: Array.isArray(data.photoUrls) ? data.photoUrls.map(String) : [],
-            videoUrl: String(data.videoUrl || ''),
-            thumbnailUrl: String(data.thumbnailUrl || ''),
-            accentColor: String(data.accentColor || '#2563EB'),
-            createdAt: data.createdAt,
-          };
-        });
-        knownVideoIdsRef.current = new Set(nextVideos.map((v) => v.id));
-        setRemoteVideos(nextVideos);
-        setHasMoreVideos(snap.docs.length >= videosLimit);
-        setLoadingMoreVideos(false);
-      },
-      (err) => {
-        setLoadingMoreVideos(false);
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'videos');
-      }
-    );
-
-    return () => {
-      unsubVideos();
-    };
-  }, [videosLimit]);
+    void refreshSupabasePosts(videosLimit);
+  }, [videosLimit, refreshSupabasePosts]);
 
   // Private authenticated user listeners
   useEffect(() => {
@@ -2633,6 +2540,24 @@ export default function App() {
     }
 
     const uid = currentUser.uid;
+    setUserAccount((prev) =>
+      prev && prev.uid === uid
+        ? prev
+        : {
+            uid,
+            displayName:
+              currentUser.displayName || currentUser.email?.split('@')[0] || 'Membre FJ',
+            email: currentUser.email || '',
+            phone: '',
+            city: 'Bertoua',
+            accountType: 'client',
+            avatarUrl: currentUser.photoURL || '',
+          }
+    );
+
+    if (firebaseAuth.currentUser?.uid !== uid) {
+      return;
+    }
 
     const unsubUser = onSnapshot(
       doc(db, 'users', uid),
@@ -3094,11 +3019,13 @@ export default function App() {
 
     for (const story of expiredOwnStories) {
       cleanedExpiredStoryIdsRef.current.add(story.id);
-      void deleteDoc(doc(db, 'stories', story.id)).catch(() => {
-        cleanedExpiredStoryIdsRef.current.delete(story.id);
-      });
+      void deleteSupabaseStatut(story.id)
+        .then(() => refreshSupabaseStatuts())
+        .catch(() => {
+          cleanedExpiredStoryIdsRef.current.delete(story.id);
+        });
     }
-  }, [remoteStories, currentUser, storyNowMs]);
+  }, [remoteStories, currentUser, storyNowMs, refreshSupabaseStatuts]);
 
   const activeStories = useMemo(
     () => remoteStories.filter((s) => !isStoryExpired(s.createdAt, storyNowMs)),
@@ -3211,15 +3138,22 @@ export default function App() {
   const handleAuth = async () => {
     try {
       const user = await signInWithGoogle();
-      showToast(`Bienvenue, ${user.displayName || 'membre FJ Cameroun'} !`);
+      if (user) {
+        showToast(`Bienvenue, ${user.displayName || 'membre FJ Cameroun'} !`);
+      }
     } catch (error) {
       console.error('Google Sign-In error:', error);
-      showToast('Connexion annulée ou impossible pour le moment.');
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Connexion annulée ou impossible pour le moment.';
+      showToast(message);
     }
   };
 
   const handleSignOut = async () => {
     await signOutUser();
+    setCurrentUser(null);
     showToast('Vous êtes déconnecté.');
   };
 
@@ -4911,6 +4845,12 @@ export default function App() {
                 onViewTechnician={(tech) => setDetailTech(tech)}
                 onOpenChat={(target) => setChatTarget(target)}
                 onNotify={showToast}
+                onPostDeleted={(postId) => {
+                  setRemoteVideos((prev) => prev.filter((v) => v.id !== postId));
+                }}
+                onStoryDeleted={(storyId) => {
+                  setRemoteStories((prev) => prev.filter((s) => s.id !== storyId));
+                }}
               />
             </Suspense>
           </motion.div>
@@ -5265,6 +5205,9 @@ export default function App() {
           setBookingTarget({ technicianUid: authorUid, technicianName: authorName, category, city })
         }
         onNotify={showToast}
+        onStoryDeleted={(storyId) => {
+          setRemoteStories((prev) => prev.filter((s) => s.id !== storyId));
+        }}
         onClose={() => setActiveStoryAuthorUid(null)}
       />
 

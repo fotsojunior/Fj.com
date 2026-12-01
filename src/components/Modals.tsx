@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
+import type { AppUser as User } from '../lib/supabase';
 import {
   addDoc,
   collection,
@@ -363,7 +363,8 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
             },
             (status) => {
               if (mediaSelectionTokenRef.current === token) setMediaStatus(status);
-            }
+            },
+            'statuts'
           );
           videoPreuploadRef.current = controller;
           controller.promise

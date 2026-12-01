@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import type { User } from 'firebase/auth';
+import type { AppUser as User } from '../lib/supabase';
 import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { MessageCircle, Send, X } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';

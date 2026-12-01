@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import type { User } from 'firebase/auth';
+import type { AppUser as User } from '../lib/supabase';
 import {
   collection,
   deleteDoc,
@@ -45,7 +45,12 @@ import {
 } from 'lucide-react';
 import { formatFcfa } from '../data/cameroonData';
 import { ADMIN_EMAIL, isAuthorizedAdminUser } from '../lib/admin';
-import { db, isFirestoreOfflineError } from '../lib/firebase';
+import { auth as firebaseAuth, db, isFirestoreOfflineError } from '../lib/firebase';
+import {
+  deleteSupabasePost,
+  deleteSupabaseStatut,
+  fetchSupabaseProfiles,
+} from '../lib/supabase';
 import { getTimestampMillis } from '../lib/notifications';
 import {
   formatDurationHuman,
@@ -90,6 +95,8 @@ interface AdminDashboardViewProps {
   onViewTechnician: (tech: TechnicianProfile) => void;
   onOpenChat: (target: ChatTarget) => void;
   onNotify: (msg: string) => void;
+  onPostDeleted?: (postId: string) => void;
+  onStoryDeleted?: (storyId: string) => void;
 }
 
 type AdminSection = 'overview' | 'users' | 'publications' | 'operations';
@@ -232,11 +239,14 @@ function AdminDashboardContent({
   onViewTechnician,
   onOpenChat,
   onNotify,
+  onPostDeleted,
+  onStoryDeleted,
 }: AdminDashboardContentProps) {
   const [section, setSection] = useState<AdminSection>('overview');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   // Admin-only real-time collections
+  const [supabaseProfiles, setSupabaseProfiles] = useState<UserAccount[]>([]);
   const [adminUsers, setAdminUsers] = useState<UserAccount[]>([]);
   const [usageRecords, setUsageRecords] = useState<UserUsageRecord[]>([]);
   const [serviceRequests, setServiceRequests] = useState<ServiceRequest[]>([]);
@@ -266,6 +276,41 @@ function AdminDashboardContent({
   }, []);
 
   useEffect(() => {
+    let active = true;
+    const loadProfiles = async () => {
+      const profiles = await fetchSupabaseProfiles(250);
+      if (!active) return;
+      setSupabaseProfiles(
+        profiles.map((p) => ({
+          uid: p.id,
+          displayName: p.full_name || p.email || 'Membre FJ',
+          email: p.email || '',
+          phone: '',
+          city: 'Bertoua',
+          accountType: 'client',
+          avatarUrl: p.avatar_url || '',
+          createdAt: p.created_at,
+          updatedAt: p.updated_at,
+        }))
+      );
+      setLoadingAdminData(false);
+    };
+    void loadProfiles();
+    const timer = window.setInterval(() => {
+      void loadProfiles();
+    }, 20_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!firebaseAuth.currentUser || firebaseAuth.currentUser.uid !== currentUser.uid) {
+      setLoadingAdminData(false);
+      return;
+    }
+
     let hydratedCount = 0;
     const markHydrated = () => {
       hydratedCount += 1;
@@ -486,11 +531,15 @@ function AdminDashboardContent({
 
   const todayKey = getLocalDateKey(new Date(nowMs));
 
-  // Merge all users known across users, userUsage, technicians, and publications
+  // Merge all users known across Supabase profiles, Firestore users, userUsage, technicians, and publications
   const mergedUsers = useMemo<MergedUserRow[]>(() => {
     const userMap = new Map<string, UserAccount>();
-    for (const u of adminUsers) {
+    for (const u of supabaseProfiles) {
       userMap.set(u.uid, u);
+    }
+    for (const u of adminUsers) {
+      const existing = userMap.get(u.uid);
+      userMap.set(u.uid, existing ? { ...existing, ...u } : u);
     }
 
     const usageMap = new Map<string, UserUsageRecord>();
@@ -636,6 +685,7 @@ function AdminDashboardContent({
 
     return rows;
   }, [
+    supabaseProfiles,
     adminUsers,
     usageRecords,
     allTechnicians,
@@ -1024,7 +1074,15 @@ function AdminDashboardContent({
     const key = `${collectionName}:${docId}`;
     setBusyActionKey(key);
     try {
-      await deleteDoc(doc(db, collectionName, docId));
+      if (collectionName === 'videos') {
+        await deleteSupabasePost(docId);
+        onPostDeleted?.(docId);
+      } else if (collectionName === 'stories') {
+        await deleteSupabaseStatut(docId);
+        onStoryDeleted?.(docId);
+      } else {
+        await deleteDoc(doc(db, collectionName, docId));
+      }
       setPendingDeleteKey(null);
       onNotify(`Élément supprimé : ${label}`);
     } catch (err) {

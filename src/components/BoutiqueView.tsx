@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
+import type { AppUser as User } from '../lib/supabase';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import {
   ArrowLeft,

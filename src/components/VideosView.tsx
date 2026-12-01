@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
+import type { AppUser as User } from '../lib/supabase';
 import {
   addDoc,
   collection,
@@ -901,7 +901,8 @@ export const VideosView: React.FC<VideosViewProps> = ({
           },
           (status) => {
             if (videoSelectionTokenRef.current === token) setMediaStatus(status);
-          }
+          },
+          'posts'
         );
         videoPreuploadRef.current = controller;
         controller.promise

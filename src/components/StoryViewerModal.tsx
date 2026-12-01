@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
-import { collection, deleteDoc, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import type { AppUser as User } from '../lib/supabase';
+import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
   ChevronLeft,
   ChevronRight,
@@ -22,6 +22,7 @@ import { fastDownloadMedia } from '../lib/mediaCompression';
 import { buildNotificationPayload, isValidFirestoreId } from '../lib/notifications';
 import { dispatchBackgroundPushNotification } from '../lib/pushNotifications';
 import { formatStoryRemainingTime, getStoryCreatedMillis } from '../lib/storyUtils';
+import { deleteSupabaseStatut } from '../lib/supabase';
 import { sanitizeMediaUrl } from '../lib/url';
 import { checkFormAntiSpam, HoneypotField } from '../lib/validation';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
@@ -49,6 +50,7 @@ interface StoryViewerModalProps {
   onRequestAuth: () => void;
   onBookAuthor: (authorUid: string, authorName: string, category: string, city: string) => void;
   onNotify: (msg: string) => void;
+  onStoryDeleted?: (storyId: string) => void;
   onClose: () => void;
 }
 
@@ -80,6 +82,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   onRequestAuth,
   onBookAuthor,
   onNotify,
+  onStoryDeleted,
   onClose,
 }) => {
   const [groupIdx, setGroupIdx] = useState(0);
@@ -281,7 +284,8 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     if (!currentUser || !isAuthor) return;
     setDeleting(true);
     try {
-      await deleteDoc(doc(db, 'stories', activeStory.id));
+      await deleteSupabaseStatut(activeStory.id);
+      onStoryDeleted?.(activeStory.id);
       onNotify('Statut supprimé.');
       if (activeMediaCount <= 1) {
         onClose();
@@ -289,8 +293,8 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
         setStoryIdx((prev) => Math.max(0, prev - 1));
       }
     } catch (error) {
+      console.error('Story delete error:', error);
       onNotify('Impossible de supprimer ce statut.');
-      handleFirestoreError(error, OperationType.DELETE, `stories/${activeStory.id}`);
     } finally {
       setDeleting(false);
     }
