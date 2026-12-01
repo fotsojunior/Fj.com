@@ -3137,16 +3137,33 @@ export default function App() {
 
   const handleAuth = async () => {
     try {
-      const user = await signInWithGoogle();
-      if (user) {
-        showToast(`Bienvenue, ${user.displayName || 'membre FJ Cameroun'} !`);
+      const inIframe = (() => {
+        try {
+          return window.self !== window.top;
+        } catch {
+          return true;
+        }
+      })();
+
+      if (inIframe) {
+        const user = await signInWithGoogle();
+        if (user) {
+          showToast(`Bienvenue, ${user.displayName || 'membre FJ Cameroun'} !`);
+        }
+        return;
+      }
+
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: window.location.origin },
+      });
+      if (error) {
+        throw error;
       }
     } catch (error) {
       console.error('Google Sign-In error:', error);
       const message =
-        error instanceof Error && error.message
-          ? error.message
-          : 'Connexion annulée ou impossible pour le moment.';
+        (error as { message?: string } | null)?.message || String(error);
       showToast(message);
     }
   };
