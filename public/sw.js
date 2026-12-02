@@ -1,5 +1,5 @@
 /* FJ Cameroun Service Worker — Offline Shell Cache + Real-Time Web Push */
-const CACHE_NAME = 'fj-cameroun-shell-v5';
+const CACHE_NAME = 'fj-cameroun-shell-v6';
 const MAX_SHELL_CACHE_ENTRIES = 80;
 const DB_NAME = 'fj_bg_sync_db';
 const DB_VERSION = 1;
@@ -34,7 +34,15 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_ASSETS).catch(() => {}))
+      .then((cache) =>
+        Promise.all(
+          SHELL_ASSETS.map((asset) =>
+            fetch(asset, { cache: 'reload' })
+              .then((res) => (res && res.ok ? cache.put(asset, res) : undefined))
+              .catch(() => undefined)
+          )
+        )
+      )
       .then(() => self.skipWaiting())
   );
 });
@@ -62,10 +70,10 @@ self.addEventListener('fetch', (event) => {
   // Never intercept API or Range requests
   if (url.pathname.startsWith('/api/') || req.headers.has('range')) return;
 
-  // Navigation requests: Network first with cached shell fallback
+  // Navigation requests: Network first (bypassing HTTP cache) with offline shell fallback
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
+      fetch(new Request(req, { cache: 'no-store' }))
         .then((res) => {
           if (res && res.ok) {
             void putBoundedShellCache('/', res.clone());

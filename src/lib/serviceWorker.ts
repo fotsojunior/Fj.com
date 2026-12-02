@@ -14,12 +14,38 @@ export function registerAppServiceWorker(): Promise<ServiceWorkerRegistration | 
   }
   if (swRegistrationPromise) return swRegistrationPromise;
 
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let hasReloaded = false;
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || hasReloaded) return;
+    try {
+      const lastReload = Number(sessionStorage.getItem('fj_sw_reload_at') || '0');
+      if (Date.now() - lastReload < 15_000) return;
+      sessionStorage.setItem('fj_sw_reload_at', String(Date.now()));
+    } catch {
+      // ignore storage failure
+    }
+    hasReloaded = true;
+    window.location.reload();
+  });
+
   swRegistrationPromise = navigator.serviceWorker
-    .register('/sw.js', { scope: '/' })
+    .register('/sw.js', { scope: '/', updateViaCache: 'none' })
     .then((reg) => {
       if (reg.waiting) {
         reg.waiting.postMessage({ type: 'SKIP_WAITING' });
       }
+      reg.addEventListener('updatefound', () => {
+        const installing = reg.installing;
+        if (!installing) return;
+        installing.addEventListener('statechange', () => {
+          if (installing.state === 'installed' && reg.waiting) {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+        });
+      });
+      void reg.update().catch(() => {});
       return reg;
     })
     .catch((err) => {
