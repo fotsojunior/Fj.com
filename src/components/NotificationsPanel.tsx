@@ -199,6 +199,39 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
                   )}
                 </div>
               </div>
+            ) : pushPermission === 'granted' ? (
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-emerald-50 border border-emerald-200 dark:bg-emerald-500/10 dark:border-emerald-400/25 px-3 py-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <BellRing className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" />
+                  <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 truncate">
+                    Alertes en direct actives (appli ouverte)
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onTestPush && (
+                    <button
+                      type="button"
+                      disabled={pushBusy}
+                      onClick={() => void onTestPush()}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Send className="w-3 h-3" />
+                      Tester
+                    </button>
+                  )}
+                  {onEnablePush && (
+                    <button
+                      type="button"
+                      disabled={pushBusy}
+                      onClick={() => void onEnablePush()}
+                      className="px-2 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 dark:bg-white/10 dark:hover:bg-white/15 dark:text-slate-200 dark:border-white/15 text-[11px] font-medium cursor-pointer"
+                      title="Activer aussi lorsque l'application est fermée (nécessite VAPID)"
+                    >
+                      {pushBusy ? '...' : 'Appli fermée'}
+                    </button>
+                  )}
+                </div>
+              </div>
             ) : pushPermission === 'denied' ? (
               <div className="rounded-xl bg-amber-50 border border-amber-200 dark:bg-amber-500/10 dark:border-amber-400/25 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200 leading-snug">
                 Notifications bloquées dans votre navigateur. Autorisez ce site dans les paramètres de votre téléphone pour recevoir les alertes appli fermée.
@@ -208,7 +241,7 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
                 <div className="flex items-center gap-2 min-w-0">
                   <BellRing className="w-4 h-4 text-blue-600 dark:text-blue-300 shrink-0" />
                   <p className="text-[11px] font-medium text-blue-900 dark:text-blue-100 leading-snug">
-                    Recevoir vos messages même l&apos;appli fermée
+                    Activer les alertes système en direct
                   </p>
                 </div>
                 {onEnablePush && (

@@ -135,6 +135,7 @@ import {
   isBrowserPushSubscribed,
   isWebPushSupported,
   sendTestPushNotification,
+  showLocalSystemNotification,
   type WebPushPermission,
 } from './lib/pushNotifications';
 import type {
@@ -2516,6 +2517,18 @@ export default function App() {
             const latest = newlyAdded[0];
             setLiveAlertNotification(latest);
             playNotificationChime();
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+              void showLocalSystemNotification({
+                title: latest.title || 'FJ Cameroun',
+                body: latest.body || 'Nouvelle activité sur votre compte.',
+                tag: `fj-rt-${latest.id}`,
+                type: latest.type,
+                relatedId: latest.relatedId,
+                senderUid: latest.senderUid,
+                senderName: latest.senderName,
+                url: '/?tab=compte&subtab=requests',
+              });
+            }
             if (liveAlertTimerRef.current) {
               window.clearTimeout(liveAlertTimerRef.current);
             }
@@ -3097,7 +3110,11 @@ export default function App() {
           // ignore storage errors
         }
         setPushBannerDismissed(true);
-        showToast('Alertes en temps réel activées même lorsque l’application est fermée !');
+        showToast(
+          res.mode === 'realtime-local' && res.reason
+            ? res.reason
+            : 'Alertes en temps réel activées même lorsque l’application est fermée !'
+        );
       } else if (res.reason) {
         showToast(res.reason);
       }
@@ -3363,7 +3380,7 @@ export default function App() {
                   <BellRing className="w-4 h-4" />
                 </span>
                 <p className="font-medium leading-snug">
-                  Activez les notifications pour recevoir vos messages et demandes en temps réel même l&apos;application fermée.
+                  Activez les notifications pour recevoir vos messages et demandes en temps réel sur votre appareil.
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">

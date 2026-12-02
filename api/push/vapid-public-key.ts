@@ -30,6 +30,17 @@ function writeJson(
   res.end(JSON.stringify(payload));
 }
 
+function isValidVapidPublicKey(key: string): boolean {
+  try {
+    const padding = '='.repeat((4 - (key.length % 4)) % 4);
+    const normalized = (key + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Buffer.from(normalized, 'base64');
+    return bytes.length === 65 && bytes[0] === 0x04;
+  } catch {
+    return false;
+  }
+}
+
 export default function handler(req: ServerlessRequest, res: ServerlessResponse): void {
   try {
     if (req.method !== 'GET') {
@@ -43,6 +54,14 @@ export default function handler(req: ServerlessRequest, res: ServerlessResponse)
       writeJson(res, 503, {
         error:
           'Notifications push non configurées sur Vercel (ajoutez VAPID_PUBLIC_KEY et VAPID_PRIVATE_KEY dans Settings -> Environment Variables).',
+      });
+      return;
+    }
+
+    if (!isValidVapidPublicKey(publicKey)) {
+      writeJson(res, 503, {
+        error:
+          'VAPID_PUBLIC_KEY invalide ou tronquée sur Vercel (elle doit faire 87 caractères / 65 octets). Régénérez une paire VAPID complète.',
       });
       return;
     }

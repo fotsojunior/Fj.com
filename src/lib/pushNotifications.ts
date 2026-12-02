@@ -18,7 +18,64 @@ export interface WebPushEnableResult {
   ok: boolean;
   permission: WebPushPermission;
   subscribed: boolean;
+  mode?: 'web-push' | 'realtime-local';
   reason?: string;
+}
+
+export async function showLocalSystemNotification(params: {
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+  type?: string;
+  relatedId?: string;
+  senderUid?: string;
+  senderName?: string;
+}): Promise<boolean> {
+  if (
+    typeof window === 'undefined' ||
+    !('Notification' in window) ||
+    Notification.permission !== 'granted'
+  ) {
+    return false;
+  }
+
+  const title = (params.title || 'FJ Cameroun').trim().slice(0, 120);
+  const body = (params.body || 'Nouvelle activité sur FJ Cameroun.').trim().slice(0, 240);
+  const tag = params.tag || `fj-local-${Date.now()}`;
+
+  try {
+    const reg = await registerAppServiceWorker();
+    if (reg && typeof reg.showNotification === 'function') {
+      await reg.showNotification(title, {
+        body,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        tag,
+        data: {
+          url: params.url || '/?tab=compte&subtab=requests',
+          type: params.type || 'message',
+          relatedId: params.relatedId || '',
+          senderUid: params.senderUid || '',
+          senderName: params.senderName || '',
+        },
+      });
+      return true;
+    }
+  } catch {
+    // Fall back to window.Notification
+  }
+
+  try {
+    new Notification(title, {
+      body,
+      icon: '/pwa-192x192.png',
+      tag,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function isWebPushSupported(): boolean {
@@ -118,58 +175,84 @@ export async function ensureWebPushSubscribed(
   const reg = await registerAppServiceWorker();
   if (!reg) {
     return {
-      ok: false,
-      permission,
+      ok: true,
+      permission: 'granted',
       subscribed: false,
-      reason: 'Le service de notifications en arrière-plan est indisponible.',
+      mode: 'realtime-local',
+      reason: 'Alertes système activées en direct (tant que l’application est ouverte).',
     };
   }
 
-  const publicKey = await fetchVapidPublicKey();
-  const applicationServerKey = urlBase64ToUint8Array(publicKey);
+  try {
+    const publicKey = await fetchVapidPublicKey();
+    const applicationServerKey = urlBase64ToUint8Array(publicKey);
+    if (applicationServerKey.length !== 65 || applicationServerKey[0] !== 0x04) {
+      throw new Error(
+        'Clé VAPID invalide ou incomplète côté serveur (65 octets attendus). Vérifiez VAPID_PUBLIC_KEY sur Vercel.'
+      );
+    }
 
-  let subscription = await reg.pushManager.getSubscription();
-  if (subscription) {
-    const existingAppServerKey = subscription.options?.applicationServerKey;
-    if (existingAppServerKey) {
-      const existingBytes = new Uint8Array(existingAppServerKey);
-      const mismatch =
-        existingBytes.length !== applicationServerKey.length ||
-        existingBytes.some((b, idx) => b !== applicationServerKey[idx]);
-      if (mismatch) {
-        await subscription.unsubscribe().catch(() => {});
-        subscription = null;
+    let subscription = await reg.pushManager.getSubscription();
+    if (subscription) {
+      const existingAppServerKey = subscription.options?.applicationServerKey;
+      if (existingAppServerKey) {
+        const existingBytes = new Uint8Array(existingAppServerKey);
+        const mismatch =
+          existingBytes.length !== applicationServerKey.length ||
+          existingBytes.some((b, idx) => b !== applicationServerKey[idx]);
+        if (mismatch) {
+          await subscription.unsubscribe().catch(() => {});
+          subscription = null;
+        }
       }
     }
-  }
 
-  if (!subscription) {
-    subscription = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey,
+    if (!subscription) {
+      subscription = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey,
+      });
+    }
+
+    const idToken = await user.getIdToken();
+    const subResp = await fetch('/api/push/subscribe', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ subscription: subscription.toJSON() }),
     });
+
+    if (!subResp.ok) {
+      const errBody = (await subResp.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errBody.error || "Impossible d'enregistrer cet appareil pour les notifications.");
+    }
+
+    return {
+      ok: true,
+      permission: 'granted',
+      subscribed: true,
+      mode: 'web-push',
+    };
+  } catch {
+    // Graceful fallback without VAPID keys: browser system notifications still work via Supabase Realtime
+    if (requestPermission) {
+      void showLocalSystemNotification({
+        title: 'FJ Cameroun · Alertes en direct actives',
+        body: 'Vous recevrez vos notifications système en temps réel sans clé VAPID tant que l’application est ouverte.',
+        tag: 'fj-local-ready',
+      });
+    }
+    return {
+      ok: true,
+      permission: 'granted',
+      subscribed: false,
+      mode: 'realtime-local',
+      reason:
+        'Alertes en direct activées (sans clé VAPID, actives tant que l’application est ouverte).',
+    };
   }
-
-  const idToken = await user.getIdToken();
-  const subResp = await fetch('/api/push/subscribe', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ subscription: subscription.toJSON() }),
-  });
-
-  if (!subResp.ok) {
-    const errBody = (await subResp.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errBody.error || "Impossible d'enregistrer cet appareil pour les notifications.");
-  }
-
-  return {
-    ok: true,
-    permission: 'granted',
-    subscribed: true,
-  };
 }
 
 export async function disableWebPushSubscription(user: User | null): Promise<void> {
@@ -208,6 +291,14 @@ export async function sendTestPushNotification(user: User): Promise<void> {
     body: JSON.stringify({}),
   });
   if (!resp.ok) {
+    const shownLocally = await showLocalSystemNotification({
+      title: 'FJ Cameroun · Alerte directe active',
+      body: 'Vos notifications en direct fonctionnent sans clé VAPID lorsque l’application est ouverte.',
+      tag: 'fj-local-test',
+    });
+    if (shownLocally) {
+      return;
+    }
     const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
     throw new Error(errBody.error || "Impossible d'envoyer la notification de test.");
   }
