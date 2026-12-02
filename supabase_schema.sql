@@ -374,13 +374,44 @@ create table if not exists public.notifications (
   sender_uid text not null,
   sender_name text not null,
   sender_avatar_url text default '',
-  type text not null check (type in ('message', 'service_request', 'service_response')),
+  type text not null check (
+    type in (
+      'message',
+      'service_request',
+      'service_response',
+      'follow',
+      'publication',
+      'statut',
+      'comment',
+      'like',
+      'review',
+      'order',
+      'quote'
+    )
+  ),
   title text not null,
   body text not null,
   context_title text default '',
   related_id text default '',
   read boolean not null default false,
   created_at timestamptz default now()
+);
+
+alter table public.notifications drop constraint if exists notifications_type_check;
+alter table public.notifications add constraint notifications_type_check check (
+  type in (
+    'message',
+    'service_request',
+    'service_response',
+    'follow',
+    'publication',
+    'statut',
+    'comment',
+    'like',
+    'review',
+    'order',
+    'quote'
+  )
 );
 
 create index if not exists idx_notifications_recipient on public.notifications (recipient_uid, created_at desc);

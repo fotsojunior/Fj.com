@@ -1,8 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { AppUser as User } from '../lib/supabase';
 import {
-  BellOff,
-  BellRing,
   Briefcase,
   Camera,
   CheckCircle2,
@@ -17,7 +15,6 @@ import {
   MessageSquare,
   Package,
   Phone,
-  Send,
   Share2,
   ShieldCheck,
   User as UserIcon,
@@ -39,10 +36,7 @@ import {
   type CompressedImageResult,
 } from '../lib/mediaCompression';
 import { isValidFirestoreId } from '../lib/notifications';
-import {
-  dispatchBackgroundPushNotification,
-  type WebPushPermission,
-} from '../lib/pushNotifications';
+import { dispatchBackgroundPushNotification } from '../lib/pushNotifications';
 import {
   saveSupabaseTechnicianProfile,
   saveSupabaseUserAccount,
@@ -106,12 +100,6 @@ interface AccountViewProps {
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onNotify: (msg: string) => void;
-  pushPermission?: WebPushPermission;
-  pushSubscribed?: boolean;
-  pushBusy?: boolean;
-  onEnablePush?: () => Promise<void> | void;
-  onDisablePush?: () => Promise<void> | void;
-  onTestPush?: () => Promise<void> | void;
 }
 
 const STATUS_LABELS: Record<ServiceRequestStatus, { label: string; style: string }> = {
@@ -211,12 +199,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
   onSignIn,
   onSignOut,
   onNotify,
-  pushPermission = 'unsupported',
-  pushSubscribed = false,
-  pushBusy = false,
-  onEnablePush,
-  onDisablePush,
-  onTestPush,
 }) => {
   const [subTab, setSubTab] = useState<AccountSubTab>(initialSubTab);
 
@@ -840,119 +822,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
             <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">Vidéos publiées</p>
           </button>
         </div>
-
-        {/* Real-Time Background Notifications Toggle */}
-        {pushPermission !== 'unsupported' && (onEnablePush || onDisablePush) && (
-          <div className="pt-2 border-t border-slate-200 dark:border-white/10">
-            {pushPermission === 'granted' && pushSubscribed ? (
-              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 dark:bg-emerald-500/10 dark:border-emerald-400/25 px-3.5 py-2.5">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <BellRing className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
-                      Notifications en temps réel actives
-                    </p>
-                    <p className="text-[11px] text-emerald-700 dark:text-emerald-300/90">
-                      Vous recevez vos messages et demandes même lorsque l&apos;application est fermée.
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {onTestPush && (
-                    <button
-                      type="button"
-                      disabled={pushBusy}
-                      onClick={() => void onTestPush()}
-                      className="min-h-[34px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Send className="w-3 h-3" />
-                      Tester
-                    </button>
-                  )}
-                  {onDisablePush && (
-                    <button
-                      type="button"
-                      disabled={pushBusy}
-                      onClick={() => void onDisablePush()}
-                      className="min-h-[34px] px-3 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 dark:bg-white/10 dark:hover:bg-white/15 dark:text-slate-200 dark:border-white/15 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <BellOff className="w-3.5 h-3.5" />
-                      Désactiver
-                    </button>
-                  )}
-                </div>
-              </div>
-            ) : pushPermission === 'granted' ? (
-              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 dark:bg-emerald-500/10 dark:border-emerald-400/25 px-3.5 py-2.5">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <BellRing className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
-                      Alertes système en direct actives
-                    </p>
-                    <p className="text-[11px] text-emerald-700 dark:text-emerald-300/90">
-                      Notifications natives actives sans clé VAPID tant que l&apos;application est ouverte ou réduite.
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {onTestPush && (
-                    <button
-                      type="button"
-                      disabled={pushBusy}
-                      onClick={() => void onTestPush()}
-                      className="min-h-[34px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Send className="w-3 h-3" />
-                      Tester
-                    </button>
-                  )}
-                  {onEnablePush && (
-                    <button
-                      type="button"
-                      disabled={pushBusy}
-                      onClick={() => void onEnablePush()}
-                      className="min-h-[34px] px-3 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 dark:bg-white/10 dark:hover:bg-white/15 dark:text-slate-200 dark:border-white/15 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      {pushBusy ? 'Synchronisation...' : 'Mode appli fermée'}
-                    </button>
-                  )}
-                </div>
-              </div>
-            ) : pushPermission === 'denied' ? (
-              <div className="flex items-start gap-2.5 rounded-2xl bg-amber-50 border border-amber-200 dark:bg-amber-500/10 dark:border-amber-400/25 px-3.5 py-2.5">
-                <BellOff className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0 mt-0.5" />
-                <p className="text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
-                  Notifications bloquées par votre navigateur. Autorisez ce site dans les paramètres de votre téléphone pour recevoir les alertes même appli fermée.
-                </p>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-blue-50 border border-blue-200 dark:bg-blue-500/15 dark:border-blue-400/30 px-3.5 py-2.5">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <BellRing className="w-4 h-4 text-blue-600 dark:text-blue-300 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-blue-900 dark:text-white">
-                      Alertes système en temps réel
-                    </p>
-                    <p className="text-[11px] text-blue-700 dark:text-blue-200">
-                      Soyez prévenu instantanément des nouveaux messages, demandes et commentaires.
-                    </p>
-                  </div>
-                </div>
-                {onEnablePush && (
-                  <button
-                    type="button"
-                    disabled={pushBusy}
-                    onClick={() => void onEnablePush()}
-                    className="min-h-[36px] px-4 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {pushBusy ? 'Activation...' : 'Activer'}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">

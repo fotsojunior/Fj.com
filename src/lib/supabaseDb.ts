@@ -126,21 +126,151 @@ function mapServiceRequestRow(row: Record<string, unknown>): ServiceRequest {
   };
 }
 
+const ENCODED_TYPE_PREFIX_REGEX =
+  /^\[(follow|publication|statut|comment|like|review|order|quote)\]\s*/;
+
+const VALID_NOTIFICATION_TYPES = new Set<NotificationType>([
+  'message',
+  'service_request',
+  'service_response',
+  'follow',
+  'publication',
+  'statut',
+  'comment',
+  'like',
+  'review',
+  'order',
+  'quote',
+]);
+
 function mapNotificationRow(row: Record<string, unknown>): AppNotification {
+  const rawType = String(row.type || 'message') as NotificationType;
+  let resolvedType: NotificationType = VALID_NOTIFICATION_TYPES.has(rawType)
+    ? rawType
+    : 'service_response';
+  let contextTitle = String(row.context_title || '');
+  const prefixMatch = contextTitle.match(ENCODED_TYPE_PREFIX_REGEX);
+  if (prefixMatch) {
+    resolvedType = prefixMatch[1] as NotificationType;
+    contextTitle = contextTitle.slice(prefixMatch[0].length);
+  }
+
   return {
     id: String(row.id || ''),
     recipientUid: String(row.recipient_uid || ''),
     senderUid: String(row.sender_uid || ''),
     senderName: String(row.sender_name || ''),
     senderAvatarUrl: sanitizeMediaUrl(String(row.sender_avatar_url || '')),
-    type: (row.type as NotificationType) || 'message',
+    type: resolvedType,
     title: String(row.title || ''),
     body: String(row.body || ''),
-    contextTitle: String(row.context_title || ''),
+    contextTitle,
     relatedId: String(row.related_id || ''),
     read: Boolean(row.read),
     createdAt: row.created_at,
   };
+}
+
+export async function insertSupabaseNotification(params: {
+  recipientUid: string;
+  senderUid: string;
+  senderName: string;
+  senderAvatarUrl?: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  contextTitle?: string;
+  relatedId?: string;
+  createdAt?: string;
+}): Promise<void> {
+  if (!params.recipientUid || !params.senderUid || params.recipientUid === params.senderUid) {
+    return;
+  }
+
+  const nowIso = params.createdAt || new Date().toISOString();
+  const safeSenderName = (params.senderName || 'Membre FJ').trim().slice(0, 80) || 'Membre FJ';
+  const safeTitle = (params.title || 'Nouvelle activité').trim().slice(0, 120);
+  const safeBody = (params.body || 'Nouvelle activité sur FJ Cameroun.').trim().slice(0, 300);
+  const safeContext = (params.contextTitle || '').trim().slice(0, 100);
+  const safeAvatar = sanitizeMediaUrl(params.senderAvatarUrl || '').slice(0, 1000);
+  const safeRelated = (params.relatedId || '').slice(0, 128);
+
+  const { error } = await supabase.from('notifications').insert({
+    recipient_uid: params.recipientUid,
+    sender_uid: params.senderUid,
+    sender_name: safeSenderName,
+    sender_avatar_url: safeAvatar,
+    type: params.type,
+    title: safeTitle,
+    body: safeBody,
+    context_title: safeContext,
+    related_id: safeRelated,
+    read: false,
+    created_at: nowIso,
+  });
+
+  if (
+    error &&
+    params.type !== 'message' &&
+    params.type !== 'service_request' &&
+    params.type !== 'service_response' &&
+    (error.code === '23514' || String(error.message || '').toLowerCase().includes('check'))
+  ) {
+    const taggedContext = `[${params.type}] ${safeContext}`.trim().slice(0, 120);
+    await supabase.from('notifications').insert({
+      recipient_uid: params.recipientUid,
+      sender_uid: params.senderUid,
+      sender_name: safeSenderName,
+      sender_avatar_url: safeAvatar,
+      type: 'service_response',
+      title: safeTitle,
+      body: safeBody,
+      context_title: taggedContext,
+      related_id: safeRelated,
+      read: false,
+      created_at: nowIso,
+    });
+  }
+
+  emitSupabaseSync('notifications');
+}
+
+export async function notifyFollowersAboutActivity(params: {
+  followerUids: string[];
+  senderUid: string;
+  senderName: string;
+  senderAvatarUrl?: string;
+  type: 'publication' | 'statut';
+  title: string;
+  body: string;
+  contextTitle?: string;
+  relatedId?: string;
+}): Promise<void> {
+  const uniqueRecipients = Array.from(
+    new Set(
+      params.followerUids
+        .map((id) => String(id || '').trim())
+        .filter((id) => Boolean(id) && id !== params.senderUid)
+    )
+  ).slice(0, 40);
+
+  if (uniqueRecipients.length === 0) return;
+
+  await Promise.allSettled(
+    uniqueRecipients.map((recipientUid) =>
+      insertSupabaseNotification({
+        recipientUid,
+        senderUid: params.senderUid,
+        senderName: params.senderName,
+        senderAvatarUrl: params.senderAvatarUrl,
+        type: params.type,
+        title: params.title,
+        body: params.body,
+        contextTitle: params.contextTitle,
+        relatedId: params.relatedId,
+      })
+    )
+  );
 }
 
 function mapFjMessageRow(row: Record<string, unknown>): FjMessage {
@@ -872,6 +1002,19 @@ export async function toggleSupabaseFollow(params: {
   if (error) {
     throw new Error(formatSupabaseError(error, 'Impossible de vous abonner pour le moment.'));
   }
+
+  void insertSupabaseNotification({
+    recipientUid: params.targetTechId,
+    senderUid: params.followerUid,
+    senderName: params.followerName || 'Membre FJ',
+    senderAvatarUrl: params.followerAvatarUrl,
+    type: 'follow',
+    title: `${params.followerName || 'Un membre'} s'est abonné(e) à vous`,
+    body: 'Vous avez un nouvel abonné sur FJ Cameroun.',
+    contextTitle: 'Nouvel abonné',
+    relatedId: followId,
+  });
+
   emitSupabaseSync('follows');
   return 'added';
 }
@@ -945,10 +1088,12 @@ export async function fetchSupabaseReviews(
 export async function createSupabaseReview(params: {
   authorUid: string;
   authorName: string;
+  authorAvatarUrl?: string;
   technicianId: string;
   rating: number;
   comment: string;
 }): Promise<ReviewItem> {
+  const nowIso = new Date().toISOString();
   const { data, error } = await supabase
     .from('reviews')
     .insert({
@@ -957,15 +1102,30 @@ export async function createSupabaseReview(params: {
       technician_id: params.technicianId,
       rating: params.rating,
       comment: params.comment,
-      created_at: new Date().toISOString(),
+      created_at: nowIso,
     })
     .select('*')
     .single();
   if (error || !data) {
     throw new Error(formatSupabaseError(error, "Impossible d'enregistrer votre avis pour le moment."));
   }
+  const created = mapReviewRow(data as Record<string, unknown>);
+  if (params.technicianId && params.technicianId !== params.authorUid) {
+    void insertSupabaseNotification({
+      recipientUid: params.technicianId,
+      senderUid: params.authorUid,
+      senderName: params.authorName,
+      senderAvatarUrl: params.authorAvatarUrl,
+      type: 'review',
+      title: `Nouvel avis (${params.rating}★) de ${params.authorName}`,
+      body: params.comment,
+      contextTitle: 'Avis client',
+      relatedId: created.id,
+      createdAt: nowIso,
+    });
+  }
   emitSupabaseSync('reviews');
-  return mapReviewRow(data as Record<string, unknown>);
+  return created;
 }
 
 // --- Boutique (Shops, Products, Orders) ---
@@ -1089,10 +1249,12 @@ export async function createSupabaseOrder(params: {
   buyerUid: string;
   buyerName: string;
   buyerPhone: string;
+  buyerAvatarUrl?: string;
   city: string;
   deliveryAddress: string;
   itemTitles: string[];
   totalFcfa: number;
+  sellerNotices?: Array<{ ownerUid: string; summary: string }>;
 }): Promise<BoutiqueOrder> {
   const nowIso = new Date().toISOString();
   const { data, error } = await supabase
@@ -1116,8 +1278,27 @@ export async function createSupabaseOrder(params: {
       formatSupabaseError(error, 'Impossible d’enregistrer la commande. Réessayez.')
     );
   }
+  const created = mapOrderRow(data as Record<string, unknown>);
+  if (Array.isArray(params.sellerNotices) && params.sellerNotices.length > 0) {
+    for (const notice of params.sellerNotices) {
+      if (notice.ownerUid && notice.ownerUid !== params.buyerUid) {
+        void insertSupabaseNotification({
+          recipientUid: notice.ownerUid,
+          senderUid: params.buyerUid,
+          senderName: params.buyerName,
+          senderAvatarUrl: params.buyerAvatarUrl,
+          type: 'order',
+          title: `Nouvelle commande de ${params.buyerName}`,
+          body: notice.summary,
+          contextTitle: `${params.city} · ${params.deliveryAddress}`,
+          relatedId: created.id,
+          createdAt: nowIso,
+        });
+      }
+    }
+  }
   emitSupabaseSync('orders');
-  return mapOrderRow(data as Record<string, unknown>);
+  return created;
 }
 
 export async function updateSupabaseOrderStatus(
@@ -1208,7 +1389,9 @@ export async function createSupabaseQuote(params: {
   clientUid: string;
   clientName: string;
   clientPhone: string;
+  clientAvatarUrl?: string;
   companyId: string;
+  companyOwnerUid?: string;
   companyName: string;
   city: string;
   projectType: string;
@@ -1237,8 +1420,23 @@ export async function createSupabaseQuote(params: {
       formatSupabaseError(error, "Impossible d'envoyer la demande de devis pour le moment.")
     );
   }
+  const created = mapQuoteRow(data as Record<string, unknown>);
+  if (params.companyOwnerUid && params.companyOwnerUid !== params.clientUid) {
+    void insertSupabaseNotification({
+      recipientUid: params.companyOwnerUid,
+      senderUid: params.clientUid,
+      senderName: params.clientName,
+      senderAvatarUrl: params.clientAvatarUrl,
+      type: 'quote',
+      title: `Demande de devis de ${params.clientName}`,
+      body: `${params.projectType} · ${params.details}`,
+      contextTitle: `${params.companyName} · ${params.city}`,
+      relatedId: created.id,
+      createdAt: nowIso,
+    });
+  }
   emitSupabaseSync('quotes');
-  return mapQuoteRow(data as Record<string, unknown>);
+  return created;
 }
 
 export async function updateSupabaseQuoteStatus(
@@ -1277,6 +1475,10 @@ export async function toggleSupabaseVideoLike(params: {
   videoId: string;
   userUid: string;
   existingId?: string;
+  videoAuthorUid?: string;
+  likerName?: string;
+  likerAvatarUrl?: string;
+  videoTitle?: string;
 }): Promise<'added' | 'removed'> {
   const likeId = params.existingId || `${params.videoId}_${params.userUid}`;
   if (params.existingId) {
@@ -1299,6 +1501,20 @@ export async function toggleSupabaseVideoLike(params: {
   );
   if (error) {
     throw new Error(formatSupabaseError(error, "Impossible d'enregistrer votre J'aime."));
+  }
+  if (params.videoAuthorUid && params.videoAuthorUid !== params.userUid) {
+    const cleanLiker = (params.likerName || 'Un membre FJ').trim();
+    void insertSupabaseNotification({
+      recipientUid: params.videoAuthorUid,
+      senderUid: params.userUid,
+      senderName: cleanLiker,
+      senderAvatarUrl: params.likerAvatarUrl,
+      type: 'like',
+      title: `${cleanLiker} aime votre publication`,
+      body: params.videoTitle || 'Votre publication a reçu une nouvelle mention J’aime.',
+      contextTitle: 'Publication',
+      relatedId: params.videoId,
+    });
   }
   emitSupabaseSync('video_likes');
   return 'added';
@@ -1327,7 +1543,10 @@ export async function createSupabaseVideoComment(params: {
   authorName: string;
   authorAvatarUrl: string;
   text: string;
+  videoAuthorUid?: string;
+  videoTitle?: string;
 }): Promise<VideoComment> {
+  const nowIso = new Date().toISOString();
   const { data, error } = await supabase
     .from('video_comments')
     .insert({
@@ -1336,7 +1555,7 @@ export async function createSupabaseVideoComment(params: {
       author_name: params.authorName,
       author_avatar_url: params.authorAvatarUrl,
       text: params.text,
-      created_at: new Date().toISOString(),
+      created_at: nowIso,
     })
     .select('*')
     .single();
@@ -1344,6 +1563,20 @@ export async function createSupabaseVideoComment(params: {
     throw new Error(
       formatSupabaseError(error, 'Impossible de publier le commentaire pour le moment.')
     );
+  }
+  if (params.videoAuthorUid && params.videoAuthorUid !== params.authorUid) {
+    void insertSupabaseNotification({
+      recipientUid: params.videoAuthorUid,
+      senderUid: params.authorUid,
+      senderName: params.authorName,
+      senderAvatarUrl: params.authorAvatarUrl,
+      type: 'comment',
+      title: `${params.authorName} a commenté votre publication`,
+      body: params.text,
+      contextTitle: params.videoTitle || 'Publication',
+      relatedId: params.videoId,
+      createdAt: nowIso,
+    });
   }
   emitSupabaseSync('video_comments');
   return mapVideoCommentRow(data as Record<string, unknown>);

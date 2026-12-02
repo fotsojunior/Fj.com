@@ -608,6 +608,20 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
       .slice(0, 20)
       .map((c) => `${c.quantity}x ${c.product.title}`.slice(0, 100));
 
+    const sellerGroups = new Map<string, string[]>();
+    for (const c of cart.slice(0, 20)) {
+      const ownerUid = (c.product.ownerUid || '').trim();
+      if (ownerUid && ownerUid !== currentUser.uid) {
+        const prevList = sellerGroups.get(ownerUid) || [];
+        prevList.push(`${c.quantity}x ${c.product.title}`);
+        sellerGroups.set(ownerUid, prevList);
+      }
+    }
+    const sellerNotices = Array.from(sellerGroups.entries()).map(([ownerUid, titles]) => ({
+      ownerUid,
+      summary: titles.join(', ').slice(0, 220),
+    }));
+
     setSubmittingOrder(true);
     setOrderErrorMsg('');
     try {
@@ -615,10 +629,12 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
         buyerUid: currentUser.uid,
         buyerName: cleanName.slice(0, VALIDATION_LIMITS.NAME_MAX),
         buyerPhone: cleanPhone.slice(0, VALIDATION_LIMITS.PHONE_MAX),
+        buyerAvatarUrl: (userAccount?.avatarUrl || currentUser.photoURL || '').slice(0, 1000),
         city,
         deliveryAddress: cleanAddress.slice(0, VALIDATION_LIMITS.ADDRESS_MAX),
         itemTitles,
         totalFcfa: Math.min(100000000, Math.max(0, cartTotal)),
+        sellerNotices,
       });
       trackAnalyticsEvent('shop_order_submit', {
         city,

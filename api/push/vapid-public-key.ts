@@ -52,16 +52,14 @@ export default function handler(req: ServerlessRequest, res: ServerlessResponse)
     const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
     if (!publicKey || !privateKey) {
       writeJson(res, 503, {
-        error:
-          'Notifications push non configurées sur Vercel (ajoutez VAPID_PUBLIC_KEY et VAPID_PRIVATE_KEY dans Settings -> Environment Variables).',
+        error: 'Notifications en arrière-plan non disponibles sur le serveur.',
       });
       return;
     }
 
     if (!isValidVapidPublicKey(publicKey)) {
       writeJson(res, 503, {
-        error:
-          'VAPID_PUBLIC_KEY invalide ou tronquée sur Vercel (elle doit faire 87 caractères / 65 octets). Régénérez une paire VAPID complète.',
+        error: 'Configuration des notifications en arrière-plan invalide côté serveur.',
       });
       return;
     }

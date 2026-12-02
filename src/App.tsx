@@ -3,7 +3,6 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   AlertCircle,
   Bell,
-  BellRing,
   Building2,
   CheckCircle2,
   ChevronDown,
@@ -98,6 +97,7 @@ import {
   fetchSupabaseVideoLikes,
   markAllSupabaseNotificationsRead,
   markSupabaseNotificationRead,
+  notifyFollowersAboutActivity,
   toggleSupabaseFavorite,
   toggleSupabaseFollow,
   toggleSupabaseVideoLike,
@@ -129,14 +129,10 @@ import {
 } from './lib/mediaCompression';
 import { getTimestampMillis, playNotificationChime } from './lib/notifications';
 import {
-  disableWebPushSubscription,
+  dispatchBackgroundPushNotification,
   ensureWebPushSubscribed,
-  getWebPushPermission,
-  isBrowserPushSubscribed,
   isWebPushSupported,
-  sendTestPushNotification,
   showLocalSystemNotification,
-  type WebPushPermission,
 } from './lib/pushNotifications';
 import type {
   BackgroundPublishTask,
@@ -209,7 +205,8 @@ const LEGACY_CACHED_TECHNICIANS_KEY = 'fj_cached_technicians_v1';
 const USER_NEIGHBORHOOD_KEY = 'fj_user_neighborhood_v1';
 const THEME_STORAGE_KEY = 'fj_theme_v1';
 const TECH_VIEW_MODE_KEY = 'fj_tech_view_mode_v1';
-const PUSH_PROMPT_DISMISSED_KEY = 'fj_push_prompt_dismissed_v1';
+const LIVE_FEED_NOTIFS_KEY = 'fj_live_feed_notifs_v1';
+const AUTO_NOTIF_PROMPT_SESSION_KEY = 'fj_auto_notif_prompt_v1';
 
 function sanitizeChatUidParam(raw: string | null): string | null {
   if (!raw) return null;
@@ -474,18 +471,35 @@ export default function App() {
   const [quotes, setQuotes] = useState<CompanyQuote[]>([]);
   const [fjMessages, setFjMessages] = useState<FjMessage[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [liveFeedNotifications, setLiveFeedNotifications] = useState<AppNotification[]>(() => {
+    try {
+      const raw = localStorage.getItem(LIVE_FEED_NOTIFS_KEY);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      if (Array.isArray(parsed)) {
+        const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+        return parsed.filter(
+          (item): item is AppNotification =>
+            Boolean(item && typeof item === 'object' && typeof (item as AppNotification).id === 'string') &&
+            getTimestampMillis((item as AppNotification).createdAt) >= cutoff
+        );
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [liveAlertNotification, setLiveAlertNotification] = useState<AppNotification | null>(null);
-  const [pushPermission, setPushPermission] = useState<WebPushPermission>(getWebPushPermission);
-  const [pushSubscribed, setPushSubscribed] = useState(false);
-  const [pushBusy, setPushBusy] = useState(false);
-  const [pushBannerDismissed, setPushBannerDismissed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(PUSH_PROMPT_DISMISSED_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
+  const currentUserRef = useRef<User | null>(null);
+  const userAccountRef = useRef<UserAccount | null>(null);
+  const followersRef = useRef<FollowItem[]>([]);
+  const followedIdsRef = useRef<Set<string>>(new Set());
+  const postsHydratedRef = useRef(false);
+  const seenPostIdsRef = useRef<Set<string>>(new Set());
+  const statutsHydratedRef = useRef(false);
+  const seenStatutIdsRef = useRef<Set<string>>(new Set());
+  const boutiqueHydratedRef = useRef(false);
+  const seenBoutiqueIdsRef = useRef<Set<string>>(new Set());
   const pendingDeepLinkChatRef = useRef<{ uid: string; name: string } | null>(
     typeof window !== 'undefined'
       ? (() => {
@@ -931,6 +945,55 @@ export default function App() {
     };
   }, [cancelBackgroundPublish, schedulePublishTaskDismiss, showToast, updatePublishTask]);
 
+  const triggerIncomingNotificationAlert = useCallback((latest: AppNotification) => {
+    setLiveAlertNotification(latest);
+    playNotificationChime();
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      const targetUrl =
+        latest.type === 'message'
+          ? `/?tab=compte&subtab=requests&chatUid=${encodeURIComponent(latest.senderUid)}&chatName=${encodeURIComponent(latest.senderName || 'Membre FJ')}`
+          : (latest.type === 'publication' || latest.type === 'comment' || latest.type === 'like') && latest.relatedId
+            ? `/?tab=videos&video=${encodeURIComponent(latest.relatedId)}`
+            : latest.type === 'statut'
+              ? '/?tab=videos'
+              : '/?tab=compte&subtab=requests';
+
+      void showLocalSystemNotification({
+        title: latest.title || 'FJ Cameroun',
+        body: latest.body || 'Nouvelle activité sur FJ Cameroun.',
+        tag: `fj-rt-${latest.id}`,
+        type: latest.type,
+        relatedId: latest.relatedId,
+        senderUid: latest.senderUid,
+        senderName: latest.senderName,
+        url: targetUrl,
+      });
+    }
+    if (liveAlertTimerRef.current) {
+      window.clearTimeout(liveAlertTimerRef.current);
+    }
+    liveAlertTimerRef.current = window.setTimeout(() => {
+      setLiveAlertNotification((curr) => (curr?.id === latest.id ? null : curr));
+    }, 7000);
+  }, []);
+
+  const pushLiveFeedNotification = useCallback(
+    (notif: AppNotification) => {
+      setLiveFeedNotifications((prev) => {
+        if (prev.some((n) => n.id === notif.id)) return prev;
+        const next = [notif, ...prev].slice(0, 20);
+        try {
+          localStorage.setItem(LIVE_FEED_NOTIFS_KEY, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
+      triggerIncomingNotificationAlert(notif);
+    },
+    [triggerIncomingNotificationAlert]
+  );
+
   const refreshSupabasePosts = useCallback(
     async (limitOverride?: number) => {
       const targetLimit = limitOverride ?? videosLimit;
@@ -938,23 +1001,95 @@ export default function App() {
         const nextVideos = await fetchSupabasePosts(targetLimit);
         setRemoteVideos(nextVideos);
         setHasMoreVideos(nextVideos.length >= targetLimit);
+
+        if (!postsHydratedRef.current) {
+          for (const post of nextVideos) {
+            seenPostIdsRef.current.add(post.id);
+          }
+          postsHydratedRef.current = true;
+          return;
+        }
+
+        const myUid = currentUserRef.current?.uid || '';
+        const unseen = nextVideos.filter(
+          (post) => !seenPostIdsRef.current.has(post.id) && post.authorUid !== myUid
+        );
+        for (const post of nextVideos) {
+          seenPostIdsRef.current.add(post.id);
+        }
+        if (unseen.length > 0) {
+          const newest = unseen[0];
+          const isFollowedAuthor = Boolean(newest.authorUid && followedIdsRef.current.has(newest.authorUid));
+          pushLiveFeedNotification({
+            id: `live-post-${newest.id}`,
+            recipientUid: myUid || 'guest',
+            senderUid: newest.authorUid || '',
+            senderName: newest.authorName || 'Membre FJ',
+            senderAvatarUrl: newest.authorAvatarUrl || '',
+            type: 'publication',
+            title: isFollowedAuthor
+              ? `Nouvelle publication de ${newest.authorName}`
+              : 'Nouvelle publication sur FJ Cameroun',
+            body: `${newest.authorName} : ${newest.title || newest.summary || 'Nouvelle publication disponible.'}`.slice(
+              0,
+              240
+            ),
+            contextTitle: `${newest.category} · ${newest.city}`,
+            relatedId: newest.id,
+            read: false,
+            createdAt: newest.createdAt || Date.now(),
+          });
+        }
       } catch (err) {
         console.error('Supabase posts load error:', err);
       } finally {
         setLoadingMoreVideos(false);
       }
     },
-    [videosLimit]
+    [pushLiveFeedNotification, videosLimit]
   );
 
   const refreshSupabaseStatuts = useCallback(async () => {
     try {
       const items = await fetchActiveSupabaseStatuts(60);
       setRemoteStories(items);
+
+      if (!statutsHydratedRef.current) {
+        for (const story of items) {
+          seenStatutIdsRef.current.add(story.id);
+        }
+        statutsHydratedRef.current = true;
+        return;
+      }
+
+      const myUid = currentUserRef.current?.uid || '';
+      const unseen = items.filter(
+        (story) => !seenStatutIdsRef.current.has(story.id) && story.authorUid !== myUid
+      );
+      for (const story of items) {
+        seenStatutIdsRef.current.add(story.id);
+      }
+      if (unseen.length > 0) {
+        const newest = unseen[0];
+        pushLiveFeedNotification({
+          id: `live-statut-${newest.id}`,
+          recipientUid: myUid || 'guest',
+          senderUid: newest.authorUid || '',
+          senderName: newest.authorName || 'Membre FJ',
+          senderAvatarUrl: newest.authorAvatarUrl || '',
+          type: 'statut',
+          title: `Nouveau statut de ${newest.authorName}`,
+          body: (newest.caption || newest.title || 'Nouveau statut visible pendant 24 h.').slice(0, 240),
+          contextTitle: `${newest.category} · ${newest.city}`,
+          relatedId: newest.authorUid || newest.id,
+          read: false,
+          createdAt: newest.createdAt || Date.now(),
+        });
+      }
     } catch (err) {
       console.error('Supabase statuts load error:', err);
     }
-  }, []);
+  }, [pushLiveFeedNotification]);
 
   const startBackgroundVideoPublish = useCallback(
     (payload: BackgroundVideoPublishPayload) => {
@@ -1062,13 +1197,35 @@ export default function App() {
                 ? `${safeTitle}\n${safeSummary}`
                 : safeSummary;
 
-            await createSupabasePost({
+            const createdPost = await createSupabasePost({
               userId: payload.authorUid,
               caption,
               mediaUrl: '',
               mediaType: 'text',
             });
             await refreshSupabasePosts();
+            if (followersRef.current.length > 0) {
+              const authorName =
+                (userAccountRef.current?.displayName || currentUserRef.current?.displayName || 'Membre FJ')
+                  .trim()
+                  .slice(0, 80);
+              const authorAvatarUrl = (
+                userAccountRef.current?.avatarUrl ||
+                currentUserRef.current?.photoURL ||
+                ''
+              ).slice(0, 1000);
+              void notifyFollowersAboutActivity({
+                followerUids: followersRef.current.map((f) => f.followerUid),
+                senderUid: payload.authorUid,
+                senderName: authorName,
+                senderAvatarUrl: authorAvatarUrl,
+                type: 'publication',
+                title: `Nouvelle publication de ${authorName}`,
+                body: safeTitle || safeSummary,
+                contextTitle: `${safeCategory} · ${safeCity}`,
+                relatedId: createdPost?.id || '',
+              });
+            }
 
             updatePublishTask(taskId, (t) => ({
               ...t,
@@ -1173,13 +1330,37 @@ export default function App() {
             const summaryText = payload.summary.trim().slice(0, 1500);
             const caption = summaryText ? `${safeTitle}\n${summaryText}` : safeTitle;
 
-            await createSupabasePost({
+            const createdPost = await createSupabasePost({
               userId: payload.authorUid,
               caption,
               mediaUrl: safePhotoUrls[0],
               mediaType: 'image',
             });
             await refreshSupabasePosts();
+            if (followersRef.current.length > 0) {
+              const authorName =
+                (userAccountRef.current?.displayName || currentUserRef.current?.displayName || 'Membre FJ')
+                  .trim()
+                  .slice(0, 80);
+              const authorAvatarUrl = (
+                userAccountRef.current?.avatarUrl ||
+                currentUserRef.current?.photoURL ||
+                ''
+              ).slice(0, 1000);
+              const safeCity =
+                payload.city.trim().length >= 2 ? payload.city.trim().slice(0, 50) : 'Cameroun';
+              void notifyFollowersAboutActivity({
+                followerUids: followersRef.current.map((f) => f.followerUid),
+                senderUid: payload.authorUid,
+                senderName: authorName,
+                senderAvatarUrl: authorAvatarUrl,
+                type: 'publication',
+                title: `Nouvelle publication de ${authorName}`,
+                body: safeTitle,
+                contextTitle: `${safeCategory} · ${safeCity}`,
+                relatedId: createdPost?.id || '',
+              });
+            }
 
             updatePublishTask(taskId, (t) => ({
               ...t,
@@ -1434,13 +1615,35 @@ export default function App() {
               const summaryText = payload.summary.trim().slice(0, 1500);
               const caption = summaryText ? `${safeTitle}\n${summaryText}` : safeTitle;
 
-              await createSupabasePost({
+              const createdPost = await createSupabasePost({
                 userId: payload.authorUid,
                 caption,
                 mediaUrl: sanitizeMediaUrl(videoUrl).slice(0, 1000),
                 mediaType: 'video',
               });
               await refreshSupabasePosts();
+              if (followersRef.current.length > 0) {
+                const authorName =
+                  (userAccountRef.current?.displayName || currentUserRef.current?.displayName || 'Membre FJ')
+                    .trim()
+                    .slice(0, 80);
+                const authorAvatarUrl = (
+                  userAccountRef.current?.avatarUrl ||
+                  currentUserRef.current?.photoURL ||
+                  ''
+                ).slice(0, 1000);
+                void notifyFollowersAboutActivity({
+                  followerUids: followersRef.current.map((f) => f.followerUid),
+                  senderUid: payload.authorUid,
+                  senderName: authorName,
+                  senderAvatarUrl: authorAvatarUrl,
+                  type: 'publication',
+                  title: `Nouvelle vidéo de ${authorName}`,
+                  body: safeTitle,
+                  contextTitle: `${safeCategory} · ${safeCity}`,
+                  relatedId: createdPost?.id || '',
+                });
+              }
 
               await deleteBgPublishJob(taskId);
 
@@ -1845,7 +2048,7 @@ export default function App() {
                 return;
               }
 
-              await createSupabaseStatut({
+              const createdStatut = await createSupabaseStatut({
                 userId: payload.authorUid,
                 mediaUrl: mediaType === 'text' ? '' : sanitizeMediaUrl(mediaUrl).slice(0, 1000),
                 mediaType,
@@ -1856,6 +2059,19 @@ export default function App() {
                 accentColor: safeAccentColor,
               });
               await refreshSupabaseStatuts();
+              if (followersRef.current.length > 0) {
+                void notifyFollowersAboutActivity({
+                  followerUids: followersRef.current.map((f) => f.followerUid),
+                  senderUid: payload.authorUid,
+                  senderName: safeAuthorName,
+                  senderAvatarUrl: safeAuthorAvatarUrl,
+                  type: 'statut',
+                  title: `Nouveau statut de ${safeAuthorName}`,
+                  body: safeCaption || safeTitle,
+                  contextTitle: `${safeCategory} · ${safeCity}`,
+                  relatedId: createdStatut?.authorUid || createdStatut?.id || '',
+                });
+              }
 
               await deleteBgPublishJob(taskId);
 
@@ -2345,6 +2561,39 @@ export default function App() {
         if (!active) return;
         setRemoteProducts(items);
         setHasMoreProducts(items.length >= boutiqueLimit);
+
+        if (!boutiqueHydratedRef.current) {
+          for (const prod of items) {
+            seenBoutiqueIdsRef.current.add(prod.id);
+          }
+          boutiqueHydratedRef.current = true;
+          return;
+        }
+
+        const myUid = currentUserRef.current?.uid || '';
+        const unseen = items.filter(
+          (prod) => !seenBoutiqueIdsRef.current.has(prod.id) && prod.ownerUid !== myUid
+        );
+        for (const prod of items) {
+          seenBoutiqueIdsRef.current.add(prod.id);
+        }
+        if (unseen.length > 0) {
+          const newest = unseen[0];
+          pushLiveFeedNotification({
+            id: `live-product-${newest.id}`,
+            recipientUid: myUid || 'guest',
+            senderUid: newest.ownerUid || '',
+            senderName: newest.shopName || newest.ownerName || 'Boutique FJ',
+            senderAvatarUrl: newest.shopLogoUrl || newest.ownerAvatarUrl || '',
+            type: 'publication',
+            title: `Nouvel article : ${newest.title}`,
+            body: `${newest.priceFcfa.toLocaleString('fr-FR')} FCFA · ${newest.stockCity || 'Cameroun'}`,
+            contextTitle: `Boutique · ${newest.category}`,
+            relatedId: '',
+            read: false,
+            createdAt: Date.now(),
+          });
+        }
       } catch {
         // Keep existing state on transient errors
       } finally {
@@ -2439,7 +2688,6 @@ export default function App() {
       setNotifications([]);
       setNotificationsOpen(false);
       setLiveAlertNotification(null);
-      setPushSubscribed(false);
       return;
     }
 
@@ -2514,27 +2762,7 @@ export default function App() {
             (item) => !item.read && !seenNotificationIds.has(item.id)
           );
           if (newlyAdded.length > 0) {
-            const latest = newlyAdded[0];
-            setLiveAlertNotification(latest);
-            playNotificationChime();
-            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-              void showLocalSystemNotification({
-                title: latest.title || 'FJ Cameroun',
-                body: latest.body || 'Nouvelle activité sur votre compte.',
-                tag: `fj-rt-${latest.id}`,
-                type: latest.type,
-                relatedId: latest.relatedId,
-                senderUid: latest.senderUid,
-                senderName: latest.senderName,
-                url: '/?tab=compte&subtab=requests',
-              });
-            }
-            if (liveAlertTimerRef.current) {
-              window.clearTimeout(liveAlertTimerRef.current);
-            }
-            liveAlertTimerRef.current = window.setTimeout(() => {
-              setLiveAlertNotification((curr) => (curr?.id === latest.id ? null : curr));
-            }, 7000);
+            triggerIncomingNotificationAlert(newlyAdded[0]);
           }
         }
         seenNotificationIds.clear();
@@ -2639,6 +2867,13 @@ export default function App() {
     () => new Set(favorites.map((f) => f.technicianUid)),
     [favorites]
   );
+
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+    userAccountRef.current = userAccount;
+    followersRef.current = followers;
+    followedIdsRef.current = followedIds;
+  }, [currentUser, userAccount, followers, followedIds]);
 
   useEffect(() => {
     const syncNow = () => setStoryNowMs(Date.now());
@@ -2858,6 +3093,15 @@ export default function App() {
         showToast(`Désabonné de ${targetName}.`);
       } else {
         showToast(`Vous suivez maintenant ${targetName}.`);
+        dispatchBackgroundPushNotification(currentUser, {
+          recipientUid: targetTechId,
+          type: 'follow',
+          title: `${followerName} s'est abonné(e) à vous`,
+          body: 'Vous avez un nouvel abonné sur FJ Cameroun.',
+          relatedId: followDocId,
+          senderName: followerName,
+          url: '/?tab=compte&subtab=community',
+        });
       }
     } catch (error) {
       showToast(
@@ -2909,12 +3153,32 @@ export default function App() {
     const existing =
       myVideoLikes.find((l) => l.videoId === videoId && l.userUid === currentUser.uid) ||
       videoLikes.find((l) => l.videoId === videoId && l.userUid === currentUser.uid);
+    const targetVideo = remoteVideos.find((v) => v.id === videoId);
+    const likerName = (userAccount?.displayName || currentUser.displayName || 'Membre FJ')
+      .trim()
+      .slice(0, 80);
+    const likerAvatarUrl = (userAccount?.avatarUrl || currentUser.photoURL || '').slice(0, 1000);
     try {
-      await toggleSupabaseVideoLike({
+      const outcome = await toggleSupabaseVideoLike({
         videoId,
         userUid: currentUser.uid,
         existingId: existing?.id,
+        videoAuthorUid: targetVideo?.authorUid,
+        likerName,
+        likerAvatarUrl,
+        videoTitle: targetVideo?.title,
       });
+      if (outcome === 'added' && targetVideo?.authorUid && targetVideo.authorUid !== currentUser.uid) {
+        dispatchBackgroundPushNotification(currentUser, {
+          recipientUid: targetVideo.authorUid,
+          type: 'like',
+          title: `${likerName} aime votre publication`,
+          body: targetVideo.title || 'Votre publication a reçu un J’aime.',
+          relatedId: videoId,
+          senderName: likerName,
+          url: `/?tab=videos&video=${encodeURIComponent(videoId)}`,
+        });
+      }
     } catch (error) {
       showToast(
         error instanceof Error ? error.message : "Impossible d'enregistrer votre J'aime."
@@ -2930,13 +3194,38 @@ export default function App() {
     // Video shares are tracked via share intent; legacy Firestore counter writes removed
   }, []);
 
+  const allNotifications = useMemo(() => {
+    const merged = new Map<string, AppNotification>();
+    for (const item of liveFeedNotifications) {
+      merged.set(item.id, item);
+    }
+    for (const item of notifications) {
+      merged.set(item.id, item);
+    }
+    return Array.from(merged.values()).sort(
+      (a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt)
+    );
+  }, [liveFeedNotifications, notifications]);
+
   const unreadNotificationsCount = useMemo(
-    () => notifications.filter((n) => !n.read).length,
-    [notifications]
+    () => allNotifications.filter((n) => !n.read).length,
+    [allNotifications]
   );
 
   const markNotificationRead = useCallback(
     async (notificationId: string) => {
+      if (notificationId.startsWith('live-')) {
+        setLiveFeedNotifications((prev) => {
+          const next = prev.map((n) => (n.id === notificationId ? { ...n, read: true } : n));
+          try {
+            localStorage.setItem(LIVE_FEED_NOTIFS_KEY, JSON.stringify(next));
+          } catch {
+            // ignore storage errors
+          }
+          return next;
+        });
+        return;
+      }
       if (!currentUser) return;
       setNotifications((prev) =>
         prev.map((n) => (n.id === notificationId ? { ...n, read: true } : n))
@@ -2951,6 +3240,15 @@ export default function App() {
   );
 
   const markAllNotificationsRead = useCallback(async () => {
+    setLiveFeedNotifications((prev) => {
+      const next = prev.map((n) => ({ ...n, read: true }));
+      try {
+        localStorage.setItem(LIVE_FEED_NOTIFS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
     if (!currentUser) return;
     const unread = notifications.filter((n) => !n.read);
     if (unread.length === 0) return;
@@ -2964,6 +3262,18 @@ export default function App() {
 
   const deleteNotification = useCallback(
     async (notificationId: string) => {
+      if (notificationId.startsWith('live-')) {
+        setLiveFeedNotifications((prev) => {
+          const next = prev.filter((n) => n.id !== notificationId);
+          try {
+            localStorage.setItem(LIVE_FEED_NOTIFS_KEY, JSON.stringify(next));
+          } catch {
+            // ignore storage errors
+          }
+          return next;
+        });
+        return;
+      }
       if (!currentUser) return;
       setNotifications((prev) => prev.filter((n) => n.id !== notificationId));
       try {
@@ -2990,12 +3300,60 @@ export default function App() {
           recipientAvatarUrl: notification.senderAvatarUrl,
           contextTitle: notification.contextTitle,
         });
-      } else {
-        setAccountSubTab('requests');
-        setActiveTab('compte');
+        return;
       }
+
+      if (
+        notification.type === 'publication' ||
+        notification.type === 'comment' ||
+        notification.type === 'like'
+      ) {
+        if (notification.relatedId) {
+          setRequestedVideoId(notification.relatedId);
+          setActiveTab('videos');
+        } else if (notification.contextTitle?.startsWith('Boutique')) {
+          setActiveTab('boutique');
+        } else {
+          setActiveTab('videos');
+        }
+        return;
+      }
+
+      if (notification.type === 'statut') {
+        setActiveTab('videos');
+        if (notification.senderUid) {
+          setActiveStoryAuthorUid(notification.senderUid);
+        }
+        return;
+      }
+
+      if (notification.type === 'follow') {
+        const followerTech = allTechnicians.find((t) => t.uid === notification.senderUid);
+        if (followerTech) {
+          setDetailTech(followerTech);
+        } else {
+          setAccountSubTab('community');
+          setActiveTab('compte');
+        }
+        return;
+      }
+
+      if (notification.type === 'review') {
+        setAccountSubTab('profile');
+        setActiveTab('compte');
+        return;
+      }
+
+      if (notification.type === 'order') {
+        setAccountSubTab('orders');
+        setActiveTab('compte');
+        return;
+      }
+
+      setAccountSubTab('requests');
+      setActiveTab('compte');
     },
-    [markNotificationRead, setActiveTab]
+    [allTechnicians, markNotificationRead, setActiveTab]
   );
 
   // Auto-mark unread direct message notifications as read when opening that conversation
@@ -3009,32 +3367,9 @@ export default function App() {
     void markAllSupabaseNotificationsRead(matchingUnread.map((n) => n.id)).catch(() => {});
   }, [currentUser, chatTarget, notifications]);
 
-  // Silent push subscription sync when user is authenticated and permission is already granted
+  // Automatic silent system notification registration (zero manual "Activer" step)
   useEffect(() => {
-    if (!authReady || !currentUser || !isWebPushSupported()) {
-      setPushPermission(getWebPushPermission());
-      return;
-    }
-    const perm = getWebPushPermission();
-    setPushPermission(perm);
-
-    let cancelled = false;
-    if (perm === 'granted') {
-      void ensureWebPushSubscribed(currentUser, false)
-        .then((res) => {
-          if (cancelled) return;
-          setPushPermission(res.permission);
-          setPushSubscribed(res.subscribed);
-        })
-        .catch(() => {
-          if (cancelled) return;
-          void isBrowserPushSubscribed().then((ok) => {
-            if (!cancelled) setPushSubscribed(ok);
-          });
-        });
-    } else {
-      setPushSubscribed(false);
-    }
+    if (!authReady || !currentUser) return;
 
     if (pendingDeepLinkChatRef.current) {
       const pending = pendingDeepLinkChatRef.current;
@@ -3047,9 +3382,35 @@ export default function App() {
       }
     }
 
-    return () => {
-      cancelled = true;
-    };
+    if (!isWebPushSupported()) return;
+
+    if (Notification.permission === 'granted') {
+      void ensureWebPushSubscribed(currentUser, false).catch(() => {});
+      return;
+    }
+
+    if (Notification.permission === 'default') {
+      try {
+        if (sessionStorage.getItem(AUTO_NOTIF_PROMPT_SESSION_KEY) === '1') {
+          return;
+        }
+      } catch {
+        // ignore storage errors
+      }
+      const handleFirstTap = () => {
+        window.removeEventListener('pointerdown', handleFirstTap);
+        try {
+          sessionStorage.setItem(AUTO_NOTIF_PROMPT_SESSION_KEY, '1');
+        } catch {
+          // ignore storage errors
+        }
+        void ensureWebPushSubscribed(currentUser, true).catch(() => {});
+      };
+      window.addEventListener('pointerdown', handleFirstTap, { passive: true, once: true });
+      return () => {
+        window.removeEventListener('pointerdown', handleFirstTap);
+      };
+    }
   }, [authReady, currentUser]);
 
   // Listen for Service Worker notification clicks while app is running
@@ -3079,9 +3440,24 @@ export default function App() {
         });
         return;
       }
-      if (notif.type === 'video_comment' && notif.relatedId) {
+      if (
+        (notif.type === 'video_comment' ||
+          notif.type === 'comment' ||
+          notif.type === 'like' ||
+          notif.type === 'publication') &&
+        notif.relatedId
+      ) {
         setRequestedVideoId(notif.relatedId);
         setActiveTab('videos');
+        return;
+      }
+      if (notif.type === 'statut') {
+        setActiveTab('videos');
+        return;
+      }
+      if (notif.type === 'follow') {
+        setAccountSubTab('community');
+        setActiveTab('compte');
         return;
       }
       setAccountSubTab('requests');
@@ -3092,77 +3468,6 @@ export default function App() {
       navigator.serviceWorker.removeEventListener('message', handleSwMessage);
     };
   }, [setActiveTab]);
-
-  const handleEnableBackgroundPush = useCallback(async () => {
-    if (!currentUser) {
-      await handleAuth();
-      return;
-    }
-    setPushBusy(true);
-    try {
-      const res = await ensureWebPushSubscribed(currentUser, true);
-      setPushPermission(res.permission);
-      setPushSubscribed(res.subscribed);
-      if (res.ok) {
-        try {
-          localStorage.setItem(PUSH_PROMPT_DISMISSED_KEY, '1');
-        } catch {
-          // ignore storage errors
-        }
-        setPushBannerDismissed(true);
-        showToast(
-          res.mode === 'realtime-local' && res.reason
-            ? res.reason
-            : 'Alertes en temps réel activées même lorsque l’application est fermée !'
-        );
-      } else if (res.reason) {
-        showToast(res.reason);
-      }
-    } catch (err) {
-      showToast(
-        err instanceof Error
-          ? err.message
-          : "Impossible d'activer les notifications pour le moment."
-      );
-    } finally {
-      setPushBusy(false);
-    }
-  }, [currentUser, handleAuth, showToast]);
-
-  const handleDisableBackgroundPush = useCallback(async () => {
-    setPushBusy(true);
-    try {
-      await disableWebPushSubscription(currentUser);
-      setPushSubscribed(false);
-      showToast('Notifications en arrière-plan désactivées pour cet appareil.');
-    } finally {
-      setPushBusy(false);
-    }
-  }, [currentUser, showToast]);
-
-  const handleTestBackgroundPush = useCallback(async () => {
-    if (!currentUser) return;
-    setPushBusy(true);
-    try {
-      await sendTestPushNotification(currentUser);
-      showToast('Notification test envoyée à votre appareil !');
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : "Impossible d'envoyer le test de notification."
-      );
-    } finally {
-      setPushBusy(false);
-    }
-  }, [currentUser, showToast]);
-
-  const handleDismissPushBanner = useCallback(() => {
-    setPushBannerDismissed(true);
-    try {
-      localStorage.setItem(PUSH_PROMPT_DISMISSED_KEY, '1');
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -3277,11 +3582,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                if (!currentUser) {
-                  void handleAuth();
-                } else {
-                  setNotificationsOpen((open) => !open);
-                }
+                setNotificationsOpen((open) => !open);
               }}
               className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 dark:bg-[#152B56] dark:hover:bg-[#1B3569] dark:border-white/15 dark:text-slate-100 transition-colors cursor-pointer"
               aria-label={
@@ -3369,39 +3670,6 @@ export default function App() {
             </span>
           </div>
         )}
-
-        {currentUser &&
-          isWebPushSupported() &&
-          pushPermission === 'default' &&
-          !pushBannerDismissed && (
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-blue-50 border border-blue-200 text-blue-950 dark:bg-[#132955] dark:border-blue-400/30 dark:text-white text-xs sm:text-sm">
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                <span className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
-                  <BellRing className="w-4 h-4" />
-                </span>
-                <p className="font-medium leading-snug">
-                  Activez les notifications pour recevoir vos messages et demandes en temps réel sur votre appareil.
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={pushBusy}
-                  onClick={() => void handleEnableBackgroundPush()}
-                  className="min-h-[36px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                >
-                  {pushBusy ? 'Activation...' : 'Activer'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDismissPushBanner}
-                  className="min-h-[36px] px-2.5 rounded-xl text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-white/10 text-xs font-medium cursor-pointer"
-                >
-                  Plus tard
-                </button>
-              </div>
-            </div>
-          )}
 
         <AnimatePresence mode="wait" initial={false}>
         {(routeView.kind === 'privacy' || routeView.kind === 'terms') && (
@@ -4445,12 +4713,6 @@ export default function App() {
                 onSignIn={handleAuth}
                 onSignOut={handleSignOut}
                 onNotify={showToast}
-                pushPermission={pushPermission}
-                pushSubscribed={pushSubscribed}
-                pushBusy={pushBusy}
-                onEnablePush={handleEnableBackgroundPush}
-                onDisablePush={handleDisableBackgroundPush}
-                onTestPush={handleTestBackgroundPush}
               />
             </Suspense>
           </motion.div>
@@ -4917,17 +5179,11 @@ export default function App() {
 
       <NotificationsPanel
         isOpen={notificationsOpen}
-        notifications={notifications}
+        notifications={allNotifications}
         onClose={() => setNotificationsOpen(false)}
         onSelectNotification={handleOpenNotification}
         onMarkAllRead={markAllNotificationsRead}
         onDeleteNotification={deleteNotification}
-        pushPermission={pushPermission}
-        pushSubscribed={pushSubscribed}
-        pushBusy={pushBusy}
-        onEnablePush={handleEnableBackgroundPush}
-        onDisablePush={handleDisableBackgroundPush}
-        onTestPush={handleTestBackgroundPush}
       />
 
       <IncomingNotificationBanner

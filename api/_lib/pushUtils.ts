@@ -40,6 +40,14 @@ export const ALLOWED_PUSH_TYPES = new Set([
   'service_request',
   'service_response',
   'video_comment',
+  'follow',
+  'publication',
+  'statut',
+  'comment',
+  'like',
+  'review',
+  'order',
+  'quote',
 ]);
 
 const TRUSTED_PUSH_EXACT_HOSTS = new Set([

@@ -55,7 +55,7 @@ export default async function handler(
 
     const pushConfigured = getVapidConfig();
     if (!pushConfigured) {
-      sendJson(res, 503, { error: 'Service push non configuré (clés VAPID manquantes).' });
+      sendJson(res, 503, { error: 'Notifications en arrière-plan non disponibles sur le serveur.' });
       return;
     }
 

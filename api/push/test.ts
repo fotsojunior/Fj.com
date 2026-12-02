@@ -27,7 +27,7 @@ export default async function handler(
     const pushConfigured = getVapidConfig();
     if (!pushConfigured) {
       sendJson(res, 503, {
-        error: 'Clés VAPID manquantes sur Vercel (VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY).',
+        error: 'Notifications en arrière-plan non disponibles sur le serveur.',
       });
       return;
     }

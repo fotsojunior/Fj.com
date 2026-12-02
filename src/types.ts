@@ -277,7 +277,18 @@ export interface ChatTarget {
   contextTitle?: string;
 }
 
-export type NotificationType = 'message' | 'service_request' | 'service_response';
+export type NotificationType =
+  | 'message'
+  | 'service_request'
+  | 'service_response'
+  | 'follow'
+  | 'publication'
+  | 'statut'
+  | 'comment'
+  | 'like'
+  | 'review'
+  | 'order'
+  | 'quote';
 
 export interface AppNotification {
   id: string;

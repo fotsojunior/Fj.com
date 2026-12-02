@@ -5,7 +5,19 @@ export type WebPushPermission = NotificationPermission | 'unsupported';
 
 export interface PushDispatchPayload {
   recipientUid: string;
-  type: 'message' | 'service_request' | 'service_response' | 'video_comment';
+  type:
+    | 'message'
+    | 'service_request'
+    | 'service_response'
+    | 'video_comment'
+    | 'follow'
+    | 'publication'
+    | 'statut'
+    | 'comment'
+    | 'like'
+    | 'review'
+    | 'order'
+    | 'quote';
   title: string;
   body: string;
   url?: string;
@@ -107,12 +119,11 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
 async function fetchVapidPublicKey(): Promise<string> {
   const resp = await fetch('/api/push/vapid-public-key', { cache: 'no-store' });
   if (!resp.ok) {
-    const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errBody.error || 'Service de notifications push indisponible.');
+    throw new Error('Mode notifications directes actif.');
   }
   const data = (await resp.json()) as { publicKey?: string };
   if (!data.publicKey || typeof data.publicKey !== 'string') {
-    throw new Error('Clé VAPID invalide.');
+    throw new Error('Mode notifications directes actif.');
   }
   return data.publicKey;
 }
@@ -187,9 +198,7 @@ export async function ensureWebPushSubscribed(
     const publicKey = await fetchVapidPublicKey();
     const applicationServerKey = urlBase64ToUint8Array(publicKey);
     if (applicationServerKey.length !== 65 || applicationServerKey[0] !== 0x04) {
-      throw new Error(
-        'Clé VAPID invalide ou incomplète côté serveur (65 octets attendus). Vérifiez VAPID_PUBLIC_KEY sur Vercel.'
-      );
+      throw new Error('Mode notifications directes actif.');
     }
 
     let subscription = await reg.pushManager.getSubscription();
@@ -236,21 +245,13 @@ export async function ensureWebPushSubscribed(
       mode: 'web-push',
     };
   } catch {
-    // Graceful fallback without VAPID keys: browser system notifications still work via Supabase Realtime
-    if (requestPermission) {
-      void showLocalSystemNotification({
-        title: 'FJ Cameroun · Alertes en direct actives',
-        body: 'Vous recevrez vos notifications système en temps réel sans clé VAPID tant que l’application est ouverte.',
-        tag: 'fj-local-ready',
-      });
-    }
+    // Graceful fallback: browser system notifications work automatically via Supabase Realtime
     return {
       ok: true,
       permission: 'granted',
       subscribed: false,
       mode: 'realtime-local',
-      reason:
-        'Alertes en direct activées (sans clé VAPID, actives tant que l’application est ouverte).',
+      reason: 'Notifications automatiques en temps réel actives.',
     };
   }
 }
@@ -292,8 +293,8 @@ export async function sendTestPushNotification(user: User): Promise<void> {
   });
   if (!resp.ok) {
     const shownLocally = await showLocalSystemNotification({
-      title: 'FJ Cameroun · Alerte directe active',
-      body: 'Vos notifications en direct fonctionnent sans clé VAPID lorsque l’application est ouverte.',
+      title: 'FJ Cameroun · Notifications actives',
+      body: 'Vos notifications en temps réel sont actives pour vos messages, publications et abonnements.',
       tag: 'fj-local-test',
     });
     if (shownLocally) {

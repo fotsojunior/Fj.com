@@ -1193,6 +1193,7 @@ export const TechnicianDetailModal: React.FC<TechnicianDetailModalProps> = ({
         authorName: (userAccount?.displayName || currentUser.displayName || 'Client FJ')
           .trim()
           .slice(0, 80),
+        authorAvatarUrl: (userAccount?.avatarUrl || currentUser.photoURL || '').slice(0, 1000),
         technicianId: technician.uid,
         rating,
         comment: cleanComment.slice(0, VALIDATION_LIMITS.REVIEW_MAX),

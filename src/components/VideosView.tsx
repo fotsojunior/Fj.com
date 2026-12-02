@@ -654,15 +654,17 @@ export const VideosView: React.FC<VideosViewProps> = ({
 
     setPostingComment(true);
     try {
+      const targetVideo = remoteVideos.find((v) => v.id === commentsVideoId);
       const created = await createSupabaseVideoComment({
         videoId: commentsVideoId,
         authorUid: currentUser.uid,
         authorName,
         authorAvatarUrl,
         text: clean.slice(0, 400),
+        videoAuthorUid: targetVideo?.authorUid,
+        videoTitle: targetVideo?.title,
       });
       setScopedComments((prev) => [created, ...prev]);
-      const targetVideo = remoteVideos.find((v) => v.id === commentsVideoId);
       if (targetVideo?.authorUid && targetVideo.authorUid !== currentUser.uid) {
         dispatchBackgroundPushNotification(currentUser, {
           recipientUid: targetVideo.authorUid,
@@ -731,17 +733,19 @@ export const VideosView: React.FC<VideosViewProps> = ({
 
     setPostingInlineId(videoId);
     try {
+      const targetVideo = remoteVideos.find((v) => v.id === videoId);
       const created = await createSupabaseVideoComment({
         videoId,
         authorUid: currentUser.uid,
         authorName,
         authorAvatarUrl,
         text: clean.slice(0, 400),
+        videoAuthorUid: targetVideo?.authorUid,
+        videoTitle: targetVideo?.title,
       });
       if (scopedInlineVideoId === videoId) {
         setScopedComments((prev) => [created, ...prev]);
       }
-      const targetVideo = remoteVideos.find((v) => v.id === videoId);
       if (targetVideo?.authorUid && targetVideo.authorUid !== currentUser.uid) {
         dispatchBackgroundPushNotification(currentUser, {
           recipientUid: targetVideo.authorUid,
