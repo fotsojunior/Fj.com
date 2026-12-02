@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { AppUser as User } from '../lib/supabase';
-import { collection, doc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import {
   BellOff,
   BellRing,
@@ -34,17 +33,23 @@ import {
   VALIDATION_LIMITS,
   formatFcfa,
 } from '../data/cameroonData';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   compressImageFile,
   uploadCompressedMedia,
   type CompressedImageResult,
 } from '../lib/mediaCompression';
-import { buildNotificationPayload, isValidFirestoreId } from '../lib/notifications';
+import { isValidFirestoreId } from '../lib/notifications';
 import {
   dispatchBackgroundPushNotification,
   type WebPushPermission,
 } from '../lib/pushNotifications';
+import {
+  saveSupabaseTechnicianProfile,
+  saveSupabaseUserAccount,
+  sendSupabaseServiceRequestResponse,
+  updateSupabaseOrderStatus,
+  updateSupabaseServiceRequestStatus,
+} from '../lib/supabaseDb';
 import { trackAnalyticsEvent } from '../lib/consentAnalytics';
 import { sanitizeMediaUrl } from '../lib/url';
 import {
@@ -449,7 +454,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
     setUserFormError('');
     setSavingUser(true);
     setAvatarUploadPct(pendingAvatar ? 0 : null);
-    const path = `users/${currentUser.uid}`;
     try {
       let nextAvatarUrl = avatarUrl;
       if (pendingAvatar) {
@@ -464,37 +468,22 @@ export const AccountView: React.FC<AccountViewProps> = ({
       }
 
       const safeAvatar = (nextAvatarUrl || '').slice(0, 1000);
-
-      if (userAccount) {
-        await updateDoc(doc(db, 'users', currentUser.uid), {
-          displayName: cleanName.slice(0, VALIDATION_LIMITS.NAME_MAX),
-          phone: phone.trim().slice(0, VALIDATION_LIMITS.PHONE_MAX),
-          city,
-          accountType,
-          avatarUrl: safeAvatar,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await setDoc(doc(db, 'users', currentUser.uid), {
-          uid: currentUser.uid,
-          displayName: cleanName.slice(0, VALIDATION_LIMITS.NAME_MAX),
-          email: (currentUser.email || 'user@fjcameroun.cm').slice(0, 160),
-          phone: phone.trim().slice(0, VALIDATION_LIMITS.PHONE_MAX),
-          city,
-          accountType,
-          avatarUrl: safeAvatar,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
+      await saveSupabaseUserAccount({
+        uid: currentUser.uid,
+        email: (currentUser.email || 'user@fjcameroun.cm').slice(0, 160),
+        displayName: cleanName.slice(0, VALIDATION_LIMITS.NAME_MAX),
+        phone: phone.trim().slice(0, VALIDATION_LIMITS.PHONE_MAX),
+        city,
+        accountType,
+        avatarUrl: safeAvatar,
+      });
       onNotify('Profil utilisateur et photo enregistrés.');
     } catch (error) {
       onNotify(
-        error instanceof Error && !error.message.startsWith('{') && !('code' in error)
+        error instanceof Error
           ? error.message
           : 'Impossible d’enregistrer votre profil pour le moment.'
       );
-      handleFirestoreError(error, OperationType.WRITE, path);
     } finally {
       setSavingUser(false);
       setAvatarUploadPct(null);
@@ -555,7 +544,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
     if (newPhotos.length > 0 && techUploadPct === null) {
       setTechUploadPct(0);
     }
-    const path = `technicians/${currentUser.uid}`;
     try {
       let resolvedAvatarUrl = avatarUrl;
       if (pendingAvatar) {
@@ -592,46 +580,24 @@ export const AccountView: React.FC<AccountViewProps> = ({
       const clampedRate = Math.min(5000000, Math.max(0, Number(hourlyRate) || 5000));
       const clampedYears = Math.min(70, Math.max(0, Number(experienceYears) || 1));
 
-      if (myTechnicianProfile) {
-        await updateDoc(doc(db, 'technicians', currentUser.uid), {
-          name: cleanName.slice(0, VALIDATION_LIMITS.NAME_MAX),
-          avatarUrl: safeAvatar,
-          whatsappPhone: safeWhatsapp,
-          specialty,
-          city: techCity,
-          neighborhood: cleanNeighborhood.slice(0, VALIDATION_LIMITS.NEIGHBORHOOD_MAX),
-          bio: cleanBio.slice(0, VALIDATION_LIMITS.BIO_MAX),
-          hourlyRateFcfa: clampedRate,
-          experienceYears: clampedYears,
-          available,
-          mediaType: finalMediaType,
-          mediaUrls: finalMediaUrls,
-          thumbnailUrl: '',
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await setDoc(doc(db, 'technicians', currentUser.uid), {
-          uid: currentUser.uid,
-          name: cleanName.slice(0, VALIDATION_LIMITS.NAME_MAX),
-          avatarUrl: safeAvatar,
-          whatsappPhone: safeWhatsapp,
-          specialty,
-          city: techCity,
-          neighborhood: cleanNeighborhood.slice(0, VALIDATION_LIMITS.NEIGHBORHOOD_MAX),
-          bio: cleanBio.slice(0, VALIDATION_LIMITS.BIO_MAX),
-          hourlyRateFcfa: clampedRate,
-          experienceYears: clampedYears,
-          rating: 5,
-          reviewCount: 0,
-          available,
-          verified: false,
-          mediaType: finalMediaType,
-          mediaUrls: finalMediaUrls,
-          thumbnailUrl: '',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
+      await saveSupabaseTechnicianProfile({
+        uid: currentUser.uid,
+        name: cleanName.slice(0, VALIDATION_LIMITS.NAME_MAX),
+        avatarUrl: safeAvatar,
+        whatsappPhone: safeWhatsapp,
+        specialty,
+        city: techCity,
+        neighborhood: cleanNeighborhood.slice(0, VALIDATION_LIMITS.NEIGHBORHOOD_MAX),
+        bio: cleanBio.slice(0, VALIDATION_LIMITS.BIO_MAX),
+        hourlyRateFcfa: clampedRate,
+        experienceYears: clampedYears,
+        available,
+        mediaType: finalMediaType,
+        mediaUrls: finalMediaUrls,
+        existingVerified: myTechnicianProfile?.verified,
+        existingRating: myTechnicianProfile?.rating,
+        existingReviewCount: myTechnicianProfile?.reviewCount,
+      });
 
       trackAnalyticsEvent('profile_publish', { kind: 'technician', city: techCity, specialty });
       clearNewTechMedia();
@@ -640,12 +606,11 @@ export const AccountView: React.FC<AccountViewProps> = ({
       onNotify('Votre fiche technicien est en ligne dans l’annuaire !');
     } catch (error) {
       const errMsg =
-        error instanceof Error && !error.message.startsWith('{') && !('code' in error)
+        error instanceof Error
           ? error.message
           : 'Impossible d’enregistrer votre fiche technicien.';
       setTechFormError(errMsg);
       onNotify(errMsg);
-      handleFirestoreError(error, OperationType.WRITE, path);
     } finally {
       setSavingTech(false);
       setTechUploadPct(null);
@@ -659,19 +624,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
   ) => {
     setUpdatingReqId(req.id);
     try {
-      const batch = writeBatch(db);
-      const reqRef = doc(db, 'serviceRequests', req.id);
       const cleanNote = optionalNote?.trim().slice(0, 400);
-
-      const updatePayload: Record<string, unknown> = {
-        status: nextStatus,
-        updatedAt: serverTimestamp(),
-      };
-      if (cleanNote) {
-        updatePayload.responseNote = cleanNote;
-      }
-      batch.update(reqRef, updatePayload);
-
       const isTechActing = req.technicianUid === currentUser.uid;
       const recipientUid = isTechActing ? req.clientUid : req.technicianUid;
       const actorName = (
@@ -683,36 +636,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
         .slice(0, 80);
       const actorAvatar = (userAccount?.avatarUrl || currentUser.photoURL || '').slice(0, 1000);
 
-      if (recipientUid !== currentUser.uid && isValidFirestoreId(recipientUid)) {
-        const notifRef = doc(collection(db, 'notifications'));
-        const actionSummary =
-          nextStatus === 'accepted'
-            ? `${actorName} a accepté votre demande (${req.category}).`
-            : nextStatus === 'in_progress'
-              ? `${actorName} a démarré votre intervention (${req.category}).`
-              : nextStatus === 'completed'
-                ? `${actorName} a marqué l'intervention comme terminée (${req.category}).`
-                : isTechActing
-                  ? `${actorName} a décliné votre demande (${req.category}).`
-                  : `${actorName} a annulé la demande (${req.category}).`;
-
-        batch.set(
-          notifRef,
-          buildNotificationPayload({
-            recipientUid,
-            senderUid: currentUser.uid,
-            senderName: actorName,
-            senderAvatarUrl: actorAvatar,
-            type: 'service_response',
-            title: `Mise à jour : ${STATUS_LABELS[nextStatus].label}`,
-            body: cleanNote ? `${actionSummary} « ${cleanNote} »` : actionSummary,
-            contextTitle: `${req.category} · ${req.city}`,
-            relatedId: req.id,
-          })
-        );
-      }
-
-      const pushActionSummary =
+      const actionSummary =
         nextStatus === 'accepted'
           ? `${actorName} a accepté votre demande (${req.category}).`
           : nextStatus === 'in_progress'
@@ -723,13 +647,27 @@ export const AccountView: React.FC<AccountViewProps> = ({
                 ? `${actorName} a décliné votre demande (${req.category}).`
                 : `${actorName} a annulé la demande (${req.category}).`;
 
-      await batch.commit();
+      const notificationBody = cleanNote ? `${actionSummary} « ${cleanNote} »` : actionSummary;
+
+      await updateSupabaseServiceRequestStatus({
+        requestId: req.id,
+        status: nextStatus,
+        responseNote: cleanNote,
+        actorUid: currentUser.uid,
+        actorName,
+        actorAvatarUrl: actorAvatar,
+        recipientUid,
+        notificationTitle: `Mise à jour : ${STATUS_LABELS[nextStatus].label}`,
+        notificationBody,
+        contextTitle: `${req.category} · ${req.city}`,
+      });
+
       if (recipientUid !== currentUser.uid && isValidFirestoreId(recipientUid)) {
         dispatchBackgroundPushNotification(currentUser, {
           recipientUid,
           type: 'service_response',
           title: `Mise à jour : ${STATUS_LABELS[nextStatus].label}`,
-          body: cleanNote ? `${pushActionSummary} « ${cleanNote} »` : pushActionSummary,
+          body: notificationBody,
           relatedId: req.id,
           senderName: actorName,
           url: '/?tab=compte&subtab=requests',
@@ -744,8 +682,11 @@ export const AccountView: React.FC<AccountViewProps> = ({
       }
       onNotify(`Statut mis à jour : ${STATUS_LABELS[nextStatus].label}`);
     } catch (error) {
-      onNotify('Impossible de mettre à jour le statut de la demande.');
-      handleFirestoreError(error, OperationType.UPDATE, `serviceRequests/${req.id}`);
+      onNotify(
+        error instanceof Error
+          ? error.message
+          : 'Impossible de mettre à jour le statut de la demande.'
+      );
     } finally {
       setUpdatingReqId(null);
     }
@@ -757,13 +698,6 @@ export const AccountView: React.FC<AccountViewProps> = ({
 
     setUpdatingReqId(req.id);
     try {
-      const batch = writeBatch(db);
-      const reqRef = doc(db, 'serviceRequests', req.id);
-      batch.update(reqRef, {
-        responseNote: cleanNote,
-        updatedAt: serverTimestamp(),
-      });
-
       const actorName = (
         userAccount?.displayName ||
         currentUser.displayName ||
@@ -773,25 +707,16 @@ export const AccountView: React.FC<AccountViewProps> = ({
         .slice(0, 80);
       const actorAvatar = (userAccount?.avatarUrl || currentUser.photoURL || '').slice(0, 1000);
 
-      if (req.clientUid !== currentUser.uid && isValidFirestoreId(req.clientUid)) {
-        const notifRef = doc(collection(db, 'notifications'));
-        batch.set(
-          notifRef,
-          buildNotificationPayload({
-            recipientUid: req.clientUid,
-            senderUid: currentUser.uid,
-            senderName: actorName,
-            senderAvatarUrl: actorAvatar,
-            type: 'service_response',
-            title: `Réponse de ${actorName} à votre demande`,
-            body: cleanNote,
-            contextTitle: `${req.category} · ${req.city}`,
-            relatedId: req.id,
-          })
-        );
-      }
+      await sendSupabaseServiceRequestResponse({
+        requestId: req.id,
+        responseNote: cleanNote,
+        actorUid: currentUser.uid,
+        actorName,
+        actorAvatarUrl: actorAvatar,
+        clientUid: req.clientUid,
+        contextTitle: `${req.category} · ${req.city}`,
+      });
 
-      await batch.commit();
       if (req.clientUid !== currentUser.uid && isValidFirestoreId(req.clientUid)) {
         dispatchBackgroundPushNotification(currentUser, {
           recipientUid: req.clientUid,
@@ -810,8 +735,9 @@ export const AccountView: React.FC<AccountViewProps> = ({
       });
       onNotify('Réponse envoyée au client !');
     } catch (error) {
-      onNotify('Impossible d’envoyer la réponse au client.');
-      handleFirestoreError(error, OperationType.UPDATE, `serviceRequests/${req.id}`);
+      onNotify(
+        error instanceof Error ? error.message : 'Impossible d’envoyer la réponse au client.'
+      );
     } finally {
       setUpdatingReqId(null);
     }
@@ -820,14 +746,12 @@ export const AccountView: React.FC<AccountViewProps> = ({
   const handleCancelOrder = async (orderId: string) => {
     setCancellingOrderId(orderId);
     try {
-      await updateDoc(doc(db, 'orders', orderId), {
-        status: 'cancelled',
-        updatedAt: serverTimestamp(),
-      });
+      await updateSupabaseOrderStatus(orderId, 'cancelled');
       onNotify('Commande annulée.');
     } catch (error) {
-      onNotify('Impossible d’annuler cette commande.');
-      handleFirestoreError(error, OperationType.UPDATE, `orders/${orderId}`);
+      onNotify(
+        error instanceof Error ? error.message : 'Impossible d’annuler cette commande.'
+      );
     } finally {
       setCancellingOrderId(null);
     }

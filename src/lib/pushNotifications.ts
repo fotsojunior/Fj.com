@@ -50,7 +50,8 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
 async function fetchVapidPublicKey(): Promise<string> {
   const resp = await fetch('/api/push/vapid-public-key', { cache: 'no-store' });
   if (!resp.ok) {
-    throw new Error('Service de notifications push indisponible.');
+    const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error || 'Service de notifications push indisponible.');
   }
   const data = (await resp.json()) as { publicKey?: string };
   if (!data.publicKey || typeof data.publicKey !== 'string') {

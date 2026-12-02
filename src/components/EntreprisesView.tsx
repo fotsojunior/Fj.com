@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppUser as User } from '../lib/supabase';
-import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import {
   Building2,
   Download,
@@ -22,7 +21,7 @@ import {
   formatFcfa,
 } from '../data/cameroonData';
 import { useBackHandler } from '../lib/backNavigation';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { createSupabaseCompany, createSupabaseQuote } from '../lib/supabaseDb';
 import {
   compressImageFile,
   uploadCompressedMedia,
@@ -246,7 +245,7 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
     setSubmitting(true);
     setErrorMsg('');
     try {
-      await addDoc(collection(db, 'quotes'), {
+      await createSupabaseQuote({
         clientUid: currentUser.uid,
         clientName: cleanName.slice(0, VALIDATION_LIMITS.NAME_MAX),
         clientPhone: cleanPhone.slice(0, VALIDATION_LIMITS.PHONE_MAX),
@@ -255,17 +254,17 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
         city: quoteCompany.city,
         projectType: cleanType.slice(0, 80),
         details: cleanDetails.slice(0, VALIDATION_LIMITS.QUOTE_DETAILS_MAX),
-        status: 'pending',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
       trackAnalyticsEvent('quote_submit', { city: quoteCompany.city });
       setDetails('');
       setQuoteCompany(null);
       onNotify(`Demande de devis envoyée à ${quoteCompany.name}.`);
     } catch (error) {
-      setErrorMsg("Impossible d'envoyer la demande de devis pour le moment.");
-      handleFirestoreError(error, OperationType.CREATE, 'quotes');
+      setErrorMsg(
+        error instanceof Error
+          ? error.message
+          : "Impossible d'envoyer la demande de devis pour le moment."
+      );
     } finally {
       setSubmitting(false);
     }
@@ -351,7 +350,7 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
         }
       }
 
-      await addDoc(collection(db, 'companies'), {
+      await createSupabaseCompany({
         ownerUid: currentUser.uid,
         ownerName,
         ownerAvatarUrl,
@@ -366,8 +365,6 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
         startingBudgetFcfa: budgetNum,
         mediaType: finalMediaType,
         mediaUrls,
-        thumbnailUrl: '',
-        createdAt: serverTimestamp(),
       });
 
       trackAnalyticsEvent('profile_publish', { kind: 'company', city: compCity });
@@ -379,12 +376,11 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
       setPartnerModalOpen(false);
       onNotify(`${cleanName} est maintenant visible dans les Entreprises partenaires !`);
     } catch (error) {
-      if (error instanceof Error && !error.message.startsWith('{') && !('code' in error)) {
-        setCompError(error.message);
-      } else {
-        setCompError("Impossible d'enregistrer l'entreprise pour le moment.");
-        handleFirestoreError(error, OperationType.CREATE, 'companies');
-      }
+      setCompError(
+        error instanceof Error
+          ? error.message
+          : "Impossible d'enregistrer l'entreprise pour le moment."
+      );
     } finally {
       setSavingCompany(false);
       setUploadPct(null);

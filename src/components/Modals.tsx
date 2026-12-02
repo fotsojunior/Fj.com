@@ -1,17 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppUser as User } from '../lib/supabase';
 import {
-  addDoc,
-  collection,
-  doc,
-  limit,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import {
   Camera,
   CheckCircle2,
   ChevronDown,
@@ -43,8 +32,7 @@ import {
   VALIDATION_LIMITS,
   formatFcfa,
 } from '../data/cameroonData';
-import { db, handleFirestoreError, isFirestoreOfflineError, OperationType } from '../lib/firebase';
-import { getTimestampMillis } from '../lib/notifications';
+import { getTimestampMillis, isValidFirestoreId } from '../lib/notifications';
 import { dispatchBackgroundPushNotification } from '../lib/pushNotifications';
 import {
   compressImageFile,
@@ -62,7 +50,11 @@ import {
   type VideoPreuploadController,
 } from '../lib/mediaCompression';
 import type { BackgroundStoryPublishPayload } from '../lib/publishQueue';
-import { buildNotificationPayload, isValidFirestoreId } from '../lib/notifications';
+import {
+  createSupabaseReview,
+  createSupabaseServiceRequest,
+  fetchSupabaseReviews,
+} from '../lib/supabaseDb';
 import { trackAnalyticsEvent } from '../lib/consentAnalytics';
 import { buildProfileShareUrl } from '../lib/share';
 import { sanitizeMediaUrl } from '../lib/url';
@@ -1131,35 +1123,15 @@ export const TechnicianDetailModal: React.FC<TechnicianDetailModalProps> = ({
 
   useEffect(() => {
     if (!technician?.uid) return;
-    const reviewsQuery = query(
-      collection(db, 'reviews'),
-      where('technicianId', '==', technician.uid),
-      limit(50)
-    );
-    const unsub = onSnapshot(
-      reviewsQuery,
-      (snap) => {
-        const items: ReviewItem[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            authorUid: String(data.authorUid || ''),
-            authorName: String(data.authorName || ''),
-            technicianId: String(data.technicianId || ''),
-            rating: Number(data.rating || 5),
-            comment: String(data.comment || ''),
-            createdAt: data.createdAt,
-          };
-        });
-        items.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
-        setScopedReviews(items);
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'reviews');
-      }
-    );
-    return () => unsub();
+    let cancelled = false;
+    void fetchSupabaseReviews(technician.uid, 50).then((items) => {
+      if (cancelled) return;
+      items.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
+      setScopedReviews(items);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [technician?.uid]);
 
   useEffect(() => {
@@ -1221,7 +1193,7 @@ export const TechnicianDetailModal: React.FC<TechnicianDetailModalProps> = ({
     setSubmitting(true);
     setReviewError('');
     try {
-      await addDoc(collection(db, 'reviews'), {
+      const created = await createSupabaseReview({
         authorUid: currentUser.uid,
         authorName: (userAccount?.displayName || currentUser.displayName || 'Client FJ')
           .trim()
@@ -1229,13 +1201,16 @@ export const TechnicianDetailModal: React.FC<TechnicianDetailModalProps> = ({
         technicianId: technician.uid,
         rating,
         comment: cleanComment.slice(0, VALIDATION_LIMITS.REVIEW_MAX),
-        createdAt: serverTimestamp(),
       });
+      setScopedReviews((prev) => [created, ...prev]);
       setComment('');
       onNotify('Merci ! Votre avis a été publié.');
     } catch (error) {
-      setReviewError("Impossible d'enregistrer votre avis pour le moment.");
-      handleFirestoreError(error, OperationType.CREATE, 'reviews');
+      setReviewError(
+        error instanceof Error
+          ? error.message
+          : "Impossible d'enregistrer votre avis pour le moment."
+      );
     } finally {
       setSubmitting(false);
     }
@@ -1710,13 +1685,13 @@ export const ServiceRequestModal: React.FC<ServiceRequestModalProps> = ({
     setSubmitting(true);
     setErrorMsg('');
     try {
-      const batch = writeBatch(db);
-      const reqRef = doc(collection(db, 'serviceRequests'));
       const safeClientName = cleanName.slice(0, VALIDATION_LIMITS.NAME_MAX);
-      batch.set(reqRef, {
+      const senderAvatarUrl = (userAccount?.avatarUrl || currentUser.photoURL || '').slice(0, 1000);
+      const created = await createSupabaseServiceRequest({
         clientUid: currentUser.uid,
         clientName: safeClientName,
         clientPhone: cleanPhone.slice(0, VALIDATION_LIMITS.PHONE_MAX),
+        senderAvatarUrl,
         technicianUid: target.technicianUid,
         technicianName: target.technicianName.slice(0, VALIDATION_LIMITS.NAME_MAX),
         category,
@@ -1725,38 +1700,15 @@ export const ServiceRequestModal: React.FC<ServiceRequestModalProps> = ({
         description: cleanDesc.slice(0, VALIDATION_LIMITS.REQUEST_DESC_MAX),
         preferredDate: preferredDate.trim().slice(0, 40) || "Aujourd'hui",
         estimatedBudgetFcfa: parsedBudget,
-        status: 'pending',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
 
-      if (isValidFirestoreId(target.technicianUid)) {
-        const notifRef = doc(collection(db, 'notifications'));
-        const senderAvatarUrl = (userAccount?.avatarUrl || currentUser.photoURL || '').slice(0, 1000);
-        batch.set(
-          notifRef,
-          buildNotificationPayload({
-            recipientUid: target.technicianUid,
-            senderUid: currentUser.uid,
-            senderName: safeClientName,
-            senderAvatarUrl,
-            type: 'service_request',
-            title: `Nouvelle demande de service de ${safeClientName}`,
-            body: cleanDesc,
-            contextTitle: `${category} · ${city}`,
-            relatedId: reqRef.id,
-          })
-        );
-      }
-
-      await batch.commit();
       if (isValidFirestoreId(target.technicianUid)) {
         dispatchBackgroundPushNotification(currentUser, {
           recipientUid: target.technicianUid,
           type: 'service_request',
           title: `Nouvelle demande de ${safeClientName}`,
           body: cleanDesc.slice(0, 220),
-          relatedId: reqRef.id,
+          relatedId: created.id,
           senderName: safeClientName,
           url: '/?tab=compte&subtab=requests',
         });
@@ -1766,8 +1718,11 @@ export const ServiceRequestModal: React.FC<ServiceRequestModalProps> = ({
       onCreated(`Demande envoyée à ${target.technicianName}. Suivez son statut dans Compte.`);
       onClose();
     } catch (error) {
-      setErrorMsg("Impossible d'envoyer votre demande pour le moment.");
-      handleFirestoreError(error, OperationType.CREATE, 'serviceRequests');
+      setErrorMsg(
+        error instanceof Error
+          ? error.message
+          : "Impossible d'envoyer votre demande pour le moment."
+      );
     } finally {
       setSubmitting(false);
     }

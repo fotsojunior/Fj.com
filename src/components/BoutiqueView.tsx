@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppUser as User } from '../lib/supabase';
-import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -27,7 +26,11 @@ import {
   formatFcfa,
 } from '../data/cameroonData';
 import { useBackHandler } from '../lib/backNavigation';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  createSupabaseBoutiqueItem,
+  createSupabaseOrder,
+  createSupabaseShop,
+} from '../lib/supabaseDb';
 import {
   compressImageFile,
   formatFileSize,
@@ -419,7 +422,7 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
         );
       }
 
-      const shopRef = await addDoc(collection(db, 'shops'), {
+      const createdShop = await createSupabaseShop({
         ownerUid: currentUser.uid,
         ownerName,
         ownerAvatarUrl,
@@ -430,8 +433,6 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
         description: cleanDesc.slice(0, 400),
         logoUrl: logoUrl.slice(0, 1000),
         accentColor: shopColor,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
 
       trackAnalyticsEvent('profile_publish', { kind: 'shop', city: shopCity });
@@ -441,17 +442,14 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
       setShopDesc('');
       setShopUploadPct(null);
       setCreateShopOpen(false);
-      setTargetShopId(shopRef.id);
-      setActiveShopId(shopRef.id);
+      setTargetShopId(createdShop.id);
+      setActiveShopId(createdShop.id);
       setAddProductOpen(true);
       onNotify(`Boutique « ${cleanName} » créée ! Ajoutez maintenant vos produits.`);
     } catch (error) {
       setShopErrorMsg(
-        error instanceof Error && !error.message.startsWith('{') && !('code' in error)
-          ? error.message
-          : 'Impossible de créer la boutique pour le moment.'
+        error instanceof Error ? error.message : 'Impossible de créer la boutique pour le moment.'
       );
-      handleFirestoreError(error, OperationType.CREATE, 'shops');
     } finally {
       setCreatingShop(false);
       setShopUploadPct(null);
@@ -522,7 +520,7 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
         uploadedUrls.push(url);
       }
 
-      await addDoc(collection(db, 'boutiqueItems'), {
+      await createSupabaseBoutiqueItem({
         ownerUid: currentUser.uid,
         ownerName,
         ownerAvatarUrl,
@@ -540,7 +538,6 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
         description: cleanDesc.slice(0, 400),
         imageUrls: uploadedUrls,
         accentColor: chosenShop.accentColor || '#2563EB',
-        createdAt: serverTimestamp(),
       });
 
       trackAnalyticsEvent('profile_publish', { kind: 'product', city: cleanCity });
@@ -555,11 +552,8 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
       onNotify(`Produit ajouté à « ${chosenShop.name} » !`);
     } catch (error) {
       setProductErrorMsg(
-        error instanceof Error && !error.message.startsWith('{') && !('code' in error)
-          ? error.message
-          : 'Impossible de publier le produit pour le moment.'
+        error instanceof Error ? error.message : 'Impossible de publier le produit pour le moment.'
       );
-      handleFirestoreError(error, OperationType.CREATE, 'boutiqueItems');
     } finally {
       setCreatingProduct(false);
       setProductUploadPct(null);
@@ -617,7 +611,7 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
     setSubmittingOrder(true);
     setOrderErrorMsg('');
     try {
-      await addDoc(collection(db, 'orders'), {
+      await createSupabaseOrder({
         buyerUid: currentUser.uid,
         buyerName: cleanName.slice(0, VALIDATION_LIMITS.NAME_MAX),
         buyerPhone: cleanPhone.slice(0, VALIDATION_LIMITS.PHONE_MAX),
@@ -625,9 +619,6 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
         deliveryAddress: cleanAddress.slice(0, VALIDATION_LIMITS.ADDRESS_MAX),
         itemTitles,
         totalFcfa: Math.min(100000000, Math.max(0, cartTotal)),
-        status: 'pending',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
       trackAnalyticsEvent('shop_order_submit', {
         city,
@@ -639,8 +630,11 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
       setCartOpen(false);
       onNotify('Commande enregistrée ! Retrouvez-la dans votre espace Compte.');
     } catch (error) {
-      setOrderErrorMsg('Impossible d’enregistrer la commande. Vérifiez votre connexion et réessayez.');
-      handleFirestoreError(error, OperationType.CREATE, 'orders');
+      setOrderErrorMsg(
+        error instanceof Error
+          ? error.message
+          : 'Impossible d’enregistrer la commande. Vérifiez votre connexion et réessayez.'
+      );
     } finally {
       setSubmittingOrder(false);
     }

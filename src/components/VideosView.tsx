@@ -1,15 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { AppUser as User } from '../lib/supabase';
-import {
-  addDoc,
-  collection,
-  getCountFromServer,
-  limit,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  where,
-} from 'firebase/firestore';
+import { supabase, type AppUser as User } from '../lib/supabase';
 import {
   AlertCircle,
   Building2,
@@ -52,7 +42,10 @@ import {
 } from 'lucide-react';
 import { CAMEROON_CITIES, SERVICE_CATEGORIES } from '../data/cameroonData';
 import { useBackHandler } from '../lib/backNavigation';
-import { db, handleFirestoreError, isFirestoreOfflineError, OperationType } from '../lib/firebase';
+import {
+  createSupabaseVideoComment,
+  fetchSupabaseVideoComments,
+} from '../lib/supabaseDb';
 import { formatRelativeTimeFr, getTimestampMillis } from '../lib/notifications';
 import { dispatchBackgroundPushNotification } from '../lib/pushNotifications';
 import {
@@ -317,45 +310,24 @@ export const VideosView: React.FC<VideosViewProps> = ({
       setScopedComments([]);
       return;
     }
-    const commentsQuery = query(
-      collection(db, 'videoComments'),
-      where('videoId', '==', activeCommentsTargetId),
-      limit(100)
-    );
-    const unsub = onSnapshot(
-      commentsQuery,
-      (snap) => {
-        const items: VideoComment[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            videoId: String(data.videoId || ''),
-            authorUid: String(data.authorUid || ''),
-            authorName: String(data.authorName || ''),
-            authorAvatarUrl: String(data.authorAvatarUrl || ''),
-            text: String(data.text || ''),
-            createdAt: data.createdAt,
-          };
-        });
-        items.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
-        setScopedComments(items);
-        setServerCountsByVideoId((prev) => ({
-          ...prev,
-          [activeCommentsTargetId]: {
-            likes: prev[activeCommentsTargetId]?.likes ?? 0,
-            comments: Math.max(prev[activeCommentsTargetId]?.comments ?? 0, items.length),
-          },
-        }));
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'videoComments');
-      }
-    );
-    return () => unsub();
+    let cancelled = false;
+    void fetchSupabaseVideoComments(activeCommentsTargetId, 100).then((items) => {
+      if (cancelled) return;
+      items.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
+      setScopedComments(items);
+      setServerCountsByVideoId((prev) => ({
+        ...prev,
+        [activeCommentsTargetId]: {
+          likes: prev[activeCommentsTargetId]?.likes ?? 0,
+          comments: Math.max(prev[activeCommentsTargetId]?.comments ?? 0, items.length),
+        },
+      }));
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [activeCommentsTargetId]);
 
-  // Server-side count() aggregation for loaded videos (downloads 0 doc bytes even with billions of likes/comments)
   useEffect(() => {
     if (allVideos.length === 0) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -369,7 +341,6 @@ export const VideosView: React.FC<VideosViewProps> = ({
 
     let cancelled = false;
     void (async () => {
-      // Batch in groups of 6 to avoid request bursts on mobile connections
       for (let i = 0; i < staleVideos.length; i += 6) {
         if (cancelled) break;
         const chunk = staleVideos.slice(i, i + 6);
@@ -377,15 +348,19 @@ export const VideosView: React.FC<VideosViewProps> = ({
           chunk.map(async (v) => {
             fetchedCountsAtRef.current[v.id] = Date.now();
             try {
-              const [likesSnap, commentsSnap] = await Promise.all([
-                getCountFromServer(query(collection(db, 'videoLikes'), where('videoId', '==', v.id))),
-                getCountFromServer(
-                  query(collection(db, 'videoComments'), where('videoId', '==', v.id))
-                ),
+              const [likesRes, commentsRes] = await Promise.all([
+                supabase
+                  .from('video_likes')
+                  .select('*', { count: 'exact', head: true })
+                  .eq('video_id', v.id),
+                supabase
+                  .from('video_comments')
+                  .select('*', { count: 'exact', head: true })
+                  .eq('video_id', v.id),
               ]);
-              if (cancelled) return;
-              const likes = likesSnap.data().count;
-              const comments = commentsSnap.data().count;
+              if (cancelled || likesRes.error || commentsRes.error) return;
+              const likes = likesRes.count ?? 0;
+              const comments = commentsRes.count ?? 0;
               setServerCountsByVideoId((prev) => ({
                 ...prev,
                 [v.id]: { likes, comments },
@@ -679,14 +654,14 @@ export const VideosView: React.FC<VideosViewProps> = ({
 
     setPostingComment(true);
     try {
-      await addDoc(collection(db, 'videoComments'), {
+      const created = await createSupabaseVideoComment({
         videoId: commentsVideoId,
         authorUid: currentUser.uid,
         authorName,
         authorAvatarUrl,
         text: clean.slice(0, 400),
-        createdAt: serverTimestamp(),
       });
+      setScopedComments((prev) => [created, ...prev]);
       const targetVideo = remoteVideos.find((v) => v.id === commentsVideoId);
       if (targetVideo?.authorUid && targetVideo.authorUid !== currentUser.uid) {
         dispatchBackgroundPushNotification(currentUser, {
@@ -709,8 +684,9 @@ export const VideosView: React.FC<VideosViewProps> = ({
       setCommentDraft('');
       onNotify('Commentaire publié !');
     } catch (error) {
-      onNotify('Impossible de publier le commentaire pour le moment.');
-      handleFirestoreError(error, OperationType.CREATE, 'videoComments');
+      onNotify(
+        error instanceof Error ? error.message : 'Impossible de publier le commentaire pour le moment.'
+      );
     } finally {
       setPostingComment(false);
     }
@@ -755,14 +731,16 @@ export const VideosView: React.FC<VideosViewProps> = ({
 
     setPostingInlineId(videoId);
     try {
-      await addDoc(collection(db, 'videoComments'), {
+      const created = await createSupabaseVideoComment({
         videoId,
         authorUid: currentUser.uid,
         authorName,
         authorAvatarUrl,
         text: clean.slice(0, 400),
-        createdAt: serverTimestamp(),
       });
+      if (scopedInlineVideoId === videoId) {
+        setScopedComments((prev) => [created, ...prev]);
+      }
       const targetVideo = remoteVideos.find((v) => v.id === videoId);
       if (targetVideo?.authorUid && targetVideo.authorUid !== currentUser.uid) {
         dispatchBackgroundPushNotification(currentUser, {
@@ -787,8 +765,9 @@ export const VideosView: React.FC<VideosViewProps> = ({
       setScopedInlineVideoId(videoId);
       onNotify('Commentaire publié !');
     } catch (error) {
-      onNotify('Impossible de publier le commentaire pour le moment.');
-      handleFirestoreError(error, OperationType.CREATE, 'videoComments');
+      onNotify(
+        error instanceof Error ? error.message : 'Impossible de publier le commentaire pour le moment.'
+      );
     } finally {
       setPostingInlineId(null);
     }

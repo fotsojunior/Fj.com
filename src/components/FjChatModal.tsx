@@ -1,10 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { AppUser as User } from '../lib/supabase';
-import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { MessageCircle, Send, X } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { buildNotificationPayload, isValidFirestoreId } from '../lib/notifications';
+import { isValidFirestoreId } from '../lib/notifications';
 import { dispatchBackgroundPushNotification } from '../lib/pushNotifications';
+import { sendSupabaseFjMessage } from '../lib/supabaseDb';
 import { trackAnalyticsEvent } from '../lib/consentAnalytics';
 import { checkFormAntiSpam, HoneypotField } from '../lib/validation';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
@@ -98,9 +97,7 @@ export const FjChatModal: React.FC<FjChatModalProps> = ({
     setSending(true);
     setErrorMsg('');
     try {
-      const batch = writeBatch(db);
-      const msgRef = doc(collection(db, 'fjMessages'));
-      batch.set(msgRef, {
+      const created = await sendSupabaseFjMessage({
         senderUid: currentUser.uid,
         senderName,
         senderAvatarUrl,
@@ -108,35 +105,15 @@ export const FjChatModal: React.FC<FjChatModalProps> = ({
         recipientName: target.recipientName.slice(0, 80),
         contextTitle: (target.contextTitle || '').slice(0, 120),
         text: clean.slice(0, 800),
-        createdAt: serverTimestamp(),
       });
 
-      if (isValidFirestoreId(target.recipientUid)) {
-        const notifRef = doc(collection(db, 'notifications'));
-        batch.set(
-          notifRef,
-          buildNotificationPayload({
-            recipientUid: target.recipientUid,
-            senderUid: currentUser.uid,
-            senderName,
-            senderAvatarUrl,
-            type: 'message',
-            title: `Nouveau message de ${senderName}`,
-            body: clean,
-            contextTitle: target.contextTitle || 'Discussion FJ Cameroun',
-            relatedId: msgRef.id,
-          })
-        );
-      }
-
-      await batch.commit();
       if (isValidFirestoreId(target.recipientUid)) {
         dispatchBackgroundPushNotification(currentUser, {
           recipientUid: target.recipientUid,
           type: 'message',
           title: `Message de ${senderName}`,
           body: clean.slice(0, 220),
-          relatedId: msgRef.id,
+          relatedId: created.id,
           senderName,
           url: `/?tab=compte&subtab=requests&chatUid=${encodeURIComponent(currentUser.uid)}&chatName=${encodeURIComponent(senderName)}`,
         });
@@ -144,8 +121,11 @@ export const FjChatModal: React.FC<FjChatModalProps> = ({
       setText('');
       onNotify(`Message envoyé à ${target.recipientName} sur FJ.`);
     } catch (error) {
-      setErrorMsg("Impossible d'envoyer le message pour le moment.");
-      handleFirestoreError(error, OperationType.CREATE, 'fjMessages');
+      setErrorMsg(
+        error instanceof Error
+          ? error.message
+          : "Impossible d'envoyer le message pour le moment."
+      );
     } finally {
       setSending(false);
     }

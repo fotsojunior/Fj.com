@@ -1,0 +1,1395 @@
+import { supabase } from './supabase';
+import type {
+  AppNotification,
+  BoutiqueOrder,
+  BoutiqueProduct,
+  CompanyListing,
+  CompanyQuote,
+  FavoriteItem,
+  FjMessage,
+  FollowItem,
+  NotificationType,
+  ReviewItem,
+  ServiceRequest,
+  ServiceRequestStatus,
+  ShopStorefront,
+  TechnicianProfile,
+  UserAccount,
+  VideoComment,
+  VideoLike,
+} from '../types';
+
+export const SUPABASE_SYNC_EVENT = 'fj:supabase-sync';
+
+export function emitSupabaseSync(scope: string): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SUPABASE_SYNC_EVENT, { detail: { scope } }));
+  }
+}
+
+export function formatSupabaseError(error: unknown, fallbackMessage: string): string {
+  if (!error) return fallbackMessage;
+  const typed = error as { code?: string; message?: string; details?: string };
+  const msg = String(typed.message || (error instanceof Error ? error.message : '') || '').trim();
+  const code = String(typed.code || '').trim();
+  const lower = msg.toLowerCase();
+
+  if (code === 'PGRST205' || lower.includes('schema cache') || lower.includes('does not exist')) {
+    return 'Configuration Supabase incomplète : exécutez le script supabase_schema.sql dans Supabase SQL Editor.';
+  }
+  if (
+    code === '42501' ||
+    lower.includes('row-level security') ||
+    lower.includes('permission denied')
+  ) {
+    return 'Autorisation refusée. Reconnectez-vous avec Google puis réessayez.';
+  }
+  if (lower.includes('failed to fetch') || lower.includes('network')) {
+    return 'Connexion réseau instable. Vérifiez votre internet et réessayez.';
+  }
+  return msg || fallbackMessage;
+}
+
+function isMissingTableError(error: unknown): boolean {
+  if (!error) return false;
+  const typed = error as { code?: string; message?: string };
+  const msg = String(typed.message || '').toLowerCase();
+  return (
+    typed.code === 'PGRST205' ||
+    typed.code === '42P01' ||
+    msg.includes('schema cache') ||
+    msg.includes('does not exist')
+  );
+}
+
+// --- Mappers ---
+
+function mapProfileRowToUserAccount(row: Record<string, unknown>): UserAccount {
+  return {
+    uid: String(row.id || ''),
+    displayName: String(row.full_name || row.email || 'Membre FJ'),
+    email: String(row.email || ''),
+    phone: String(row.phone || ''),
+    city: String(row.city || 'Bertoua'),
+    accountType:
+      row.account_type === 'technician' || row.role === 'technician' ? 'technician' : 'client',
+    avatarUrl: String(row.avatar_url || ''),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || row.created_at,
+  };
+}
+
+function mapTechnicianRow(row: Record<string, unknown>): TechnicianProfile {
+  const mediaUrls = Array.isArray(row.media_urls) ? row.media_urls.map(String) : [];
+  return {
+    id: String(row.id || row.uid || ''),
+    uid: String(row.uid || row.id || ''),
+    name: String(row.name || ''),
+    avatarUrl: String(row.avatar_url || ''),
+    whatsappPhone: String(row.whatsapp_phone || ''),
+    specialty: String(row.specialty || ''),
+    city: String(row.city || ''),
+    neighborhood: String(row.neighborhood || ''),
+    bio: String(row.bio || ''),
+    hourlyRateFcfa: Number(row.hourly_rate_fcfa || 5000),
+    experienceYears: Number(row.experience_years || 1),
+    rating: Number(row.rating || 5),
+    reviewCount: Number(row.review_count || 0),
+    available: Boolean(row.available ?? true),
+    verified: Boolean(row.verified),
+    mediaType: row.media_type === 'photos' && mediaUrls.length > 0 ? 'photos' : 'none',
+    mediaUrls: row.media_type === 'photos' ? mediaUrls : [],
+  };
+}
+
+function mapServiceRequestRow(row: Record<string, unknown>): ServiceRequest {
+  return {
+    id: String(row.id || ''),
+    clientUid: String(row.client_uid || ''),
+    clientName: String(row.client_name || ''),
+    clientPhone: String(row.client_phone || ''),
+    technicianUid: String(row.technician_uid || ''),
+    technicianName: String(row.technician_name || ''),
+    category: String(row.category || ''),
+    city: String(row.city || ''),
+    neighborhood: String(row.neighborhood || ''),
+    description: String(row.description || ''),
+    preferredDate: String(row.preferred_date || ''),
+    estimatedBudgetFcfa: Number(row.estimated_budget_fcfa || 0),
+    status: (row.status as ServiceRequestStatus) || 'pending',
+    responseNote: row.response_note ? String(row.response_note) : undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || row.created_at,
+  };
+}
+
+function mapNotificationRow(row: Record<string, unknown>): AppNotification {
+  return {
+    id: String(row.id || ''),
+    recipientUid: String(row.recipient_uid || ''),
+    senderUid: String(row.sender_uid || ''),
+    senderName: String(row.sender_name || ''),
+    senderAvatarUrl: String(row.sender_avatar_url || ''),
+    type: (row.type as NotificationType) || 'message',
+    title: String(row.title || ''),
+    body: String(row.body || ''),
+    contextTitle: String(row.context_title || ''),
+    relatedId: String(row.related_id || ''),
+    read: Boolean(row.read),
+    createdAt: row.created_at,
+  };
+}
+
+function mapFjMessageRow(row: Record<string, unknown>): FjMessage {
+  return {
+    id: String(row.id || ''),
+    senderUid: String(row.sender_uid || ''),
+    senderName: String(row.sender_name || ''),
+    senderAvatarUrl: String(row.sender_avatar_url || ''),
+    recipientUid: String(row.recipient_uid || ''),
+    recipientName: String(row.recipient_name || ''),
+    contextTitle: String(row.context_title || ''),
+    text: String(row.text || ''),
+    createdAt: row.created_at,
+  };
+}
+
+function mapFollowRow(row: Record<string, unknown>): FollowItem {
+  return {
+    id: String(row.id || ''),
+    followerUid: String(row.follower_uid || ''),
+    targetTechId: String(row.target_tech_id || ''),
+    targetName: String(row.target_name || ''),
+    followerName: String(row.follower_name || ''),
+    followerAvatarUrl: String(row.follower_avatar_url || ''),
+    targetAvatarUrl: String(row.target_avatar_url || ''),
+    createdAt: row.created_at,
+  };
+}
+
+function mapFavoriteRow(row: Record<string, unknown>): FavoriteItem {
+  return {
+    id: String(row.id || ''),
+    userUid: String(row.user_uid || ''),
+    technicianId: String(row.technician_id || ''),
+    technicianUid: String(row.technician_uid || ''),
+    technicianName: String(row.technician_name || ''),
+    specialty: String(row.specialty || ''),
+    city: String(row.city || ''),
+    neighborhood: String(row.neighborhood || ''),
+    hourlyRateFcfa: Number(row.hourly_rate_fcfa || 0),
+    avatarUrl: String(row.avatar_url || ''),
+    whatsappPhone: String(row.whatsapp_phone || ''),
+    createdAt: row.created_at,
+  };
+}
+
+function mapReviewRow(row: Record<string, unknown>): ReviewItem {
+  return {
+    id: String(row.id || ''),
+    authorUid: String(row.author_uid || ''),
+    authorName: String(row.author_name || ''),
+    technicianId: String(row.technician_id || ''),
+    rating: Number(row.rating || 5),
+    comment: String(row.comment || ''),
+    createdAt: row.created_at,
+  };
+}
+
+function mapShopRow(row: Record<string, unknown>): ShopStorefront {
+  return {
+    id: String(row.id || ''),
+    ownerUid: String(row.owner_uid || ''),
+    ownerName: String(row.owner_name || ''),
+    ownerAvatarUrl: String(row.owner_avatar_url || ''),
+    whatsappPhone: String(row.whatsapp_phone || ''),
+    name: String(row.name || ''),
+    city: String(row.city || ''),
+    category: String(row.category || ''),
+    description: String(row.description || ''),
+    logoUrl: String(row.logo_url || ''),
+    accentColor: String(row.accent_color || '#2563EB'),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || row.created_at,
+  };
+}
+
+function mapBoutiqueItemRow(row: Record<string, unknown>): BoutiqueProduct {
+  return {
+    id: String(row.id || ''),
+    ownerUid: String(row.owner_uid || ''),
+    ownerName: String(row.owner_name || ''),
+    ownerAvatarUrl: String(row.owner_avatar_url || ''),
+    whatsappPhone: String(row.whatsapp_phone || ''),
+    shopId: String(row.shop_id || ''),
+    shopName: String(row.shop_name || ''),
+    shopLogoUrl: String(row.shop_logo_url || ''),
+    title: String(row.title || ''),
+    category: String(row.category || ''),
+    brand: String(row.brand || ''),
+    priceFcfa: Number(row.price_fcfa || 0),
+    stockCity: String(row.stock_city || ''),
+    description: String(row.description || ''),
+    imageUrls: Array.isArray(row.image_urls) ? row.image_urls.map(String) : [],
+    specs: ['Vendeur vérifié FJ', 'Paiement à la livraison'],
+    accentColor: String(row.accent_color || '#2563EB'),
+  };
+}
+
+function mapOrderRow(row: Record<string, unknown>): BoutiqueOrder {
+  return {
+    id: String(row.id || ''),
+    buyerUid: String(row.buyer_uid || ''),
+    buyerName: String(row.buyer_name || ''),
+    buyerPhone: String(row.buyer_phone || ''),
+    city: String(row.city || ''),
+    deliveryAddress: String(row.delivery_address || ''),
+    itemTitles: Array.isArray(row.item_titles) ? row.item_titles.map(String) : [],
+    totalFcfa: Number(row.total_fcfa || 0),
+    status: (row.status as BoutiqueOrder['status']) || 'pending',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || row.created_at,
+  };
+}
+
+function mapCompanyRow(row: Record<string, unknown>): CompanyListing {
+  const mediaUrls = Array.isArray(row.media_urls) ? row.media_urls.map(String) : [];
+  return {
+    id: String(row.id || ''),
+    ownerUid: String(row.owner_uid || ''),
+    ownerName: String(row.owner_name || ''),
+    ownerAvatarUrl: String(row.owner_avatar_url || ''),
+    whatsappPhone: String(row.whatsapp_phone || ''),
+    name: String(row.name || ''),
+    sector: String(row.sector || ''),
+    city: String(row.city || ''),
+    neighborhood: String(row.neighborhood || ''),
+    teamSize: String(row.team_size || ''),
+    certifications: String(row.certifications || ''),
+    description: String(row.description || ''),
+    startingBudgetFcfa: Number(row.starting_budget_fcfa || 0),
+    mediaType: row.media_type === 'photos' && mediaUrls.length > 0 ? 'photos' : 'none',
+    mediaUrls: row.media_type === 'photos' ? mediaUrls : [],
+  };
+}
+
+function mapQuoteRow(row: Record<string, unknown>): CompanyQuote {
+  return {
+    id: String(row.id || ''),
+    clientUid: String(row.client_uid || ''),
+    clientName: String(row.client_name || ''),
+    clientPhone: String(row.client_phone || ''),
+    companyId: String(row.company_id || ''),
+    companyName: String(row.company_name || ''),
+    city: String(row.city || ''),
+    projectType: String(row.project_type || ''),
+    details: String(row.details || ''),
+    status: (row.status as CompanyQuote['status']) || 'pending',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || row.created_at,
+  };
+}
+
+function mapVideoLikeRow(row: Record<string, unknown>): VideoLike {
+  return {
+    id: String(row.id || ''),
+    videoId: String(row.video_id || ''),
+    userUid: String(row.user_uid || ''),
+    createdAt: row.created_at,
+  };
+}
+
+function mapVideoCommentRow(row: Record<string, unknown>): VideoComment {
+  return {
+    id: String(row.id || ''),
+    videoId: String(row.video_id || ''),
+    authorUid: String(row.author_uid || ''),
+    authorName: String(row.author_name || ''),
+    authorAvatarUrl: String(row.author_avatar_url || ''),
+    text: String(row.text || ''),
+    createdAt: row.created_at,
+  };
+}
+
+// --- Profiles / User Account ---
+
+export async function fetchMySupabaseProfile(uid: string): Promise<UserAccount | null> {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('id', uid)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  return mapProfileRowToUserAccount(data as Record<string, unknown>);
+}
+
+export async function saveSupabaseUserAccount(params: {
+  uid: string;
+  email: string;
+  displayName: string;
+  phone: string;
+  city: string;
+  accountType: 'client' | 'technician';
+  avatarUrl: string;
+}): Promise<UserAccount> {
+  const nowIso = new Date().toISOString();
+  const extendedPayload = {
+    id: params.uid,
+    email: params.email,
+    full_name: params.displayName,
+    avatar_url: params.avatarUrl,
+    role: params.accountType,
+    phone: params.phone,
+    city: params.city,
+    account_type: params.accountType,
+    updated_at: nowIso,
+  };
+
+  let res = await supabase
+    .from('profiles')
+    .upsert(extendedPayload, { onConflict: 'id' })
+    .select('*')
+    .single();
+
+  if (res.error) {
+    // Fallback if optional profile columns haven't been altered yet
+    res = await supabase
+      .from('profiles')
+      .upsert(
+        {
+          id: params.uid,
+          email: params.email,
+          full_name: params.displayName,
+          avatar_url: params.avatarUrl,
+          role: params.accountType,
+        },
+        { onConflict: 'id' }
+      )
+      .select('*')
+      .single();
+  }
+
+  if (res.error) {
+    throw new Error(
+      formatSupabaseError(res.error, 'Impossible d’enregistrer votre profil pour le moment.')
+    );
+  }
+
+  emitSupabaseSync('profile');
+  return {
+    ...mapProfileRowToUserAccount(res.data as Record<string, unknown>),
+    phone: params.phone,
+    city: params.city,
+    accountType: params.accountType,
+    avatarUrl: params.avatarUrl,
+  };
+}
+
+// --- Technicians ---
+
+export async function fetchSupabaseTechnicians(
+  cityFilter = 'Toutes les villes',
+  limitCount = 100
+): Promise<TechnicianProfile[]> {
+  let req = supabase
+    .from('technicians')
+    .select('*')
+    .order('updated_at', { ascending: false })
+    .limit(limitCount);
+
+  if (cityFilter && cityFilter !== 'Toutes les villes') {
+    req = req.ilike('city', `${cityFilter}%`);
+  }
+
+  const { data, error } = await req;
+  if (error || !Array.isArray(data)) {
+    if (error && !isMissingTableError(error)) {
+      console.warn('Supabase technicians fetch error:', error.message);
+    }
+    return [];
+  }
+  return (data as Record<string, unknown>[]).map(mapTechnicianRow);
+}
+
+export async function fetchMySupabaseTechnician(uid: string): Promise<TechnicianProfile | null> {
+  const { data, error } = await supabase
+    .from('technicians')
+    .select('*')
+    .eq('uid', uid)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  return mapTechnicianRow(data as Record<string, unknown>);
+}
+
+export async function saveSupabaseTechnicianProfile(params: {
+  uid: string;
+  name: string;
+  avatarUrl: string;
+  whatsappPhone: string;
+  specialty: string;
+  city: string;
+  neighborhood: string;
+  bio: string;
+  hourlyRateFcfa: number;
+  experienceYears: number;
+  available: boolean;
+  mediaType: 'none' | 'photos';
+  mediaUrls: string[];
+  existingVerified?: boolean;
+  existingRating?: number;
+  existingReviewCount?: number;
+}): Promise<TechnicianProfile> {
+  const nowIso = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('technicians')
+    .upsert(
+      {
+        id: params.uid,
+        uid: params.uid,
+        name: params.name,
+        avatar_url: params.avatarUrl,
+        whatsapp_phone: params.whatsappPhone,
+        specialty: params.specialty,
+        city: params.city,
+        neighborhood: params.neighborhood,
+        bio: params.bio,
+        hourly_rate_fcfa: params.hourlyRateFcfa,
+        experience_years: params.experienceYears,
+        rating: params.existingRating ?? 5,
+        review_count: params.existingReviewCount ?? 0,
+        available: params.available,
+        verified: params.existingVerified ?? false,
+        media_type: params.mediaType,
+        media_urls: params.mediaUrls,
+        thumbnail_url: '',
+        updated_at: nowIso,
+      },
+      { onConflict: 'id' }
+    )
+    .select('*')
+    .single();
+
+  if (error) {
+    throw new Error(
+      formatSupabaseError(error, 'Impossible d’enregistrer votre fiche technicien.')
+    );
+  }
+
+  emitSupabaseSync('technicians');
+  return mapTechnicianRow(data as Record<string, unknown>);
+}
+
+export async function toggleSupabaseTechnicianVerified(
+  techId: string,
+  nextVerified: boolean
+): Promise<void> {
+  const { error } = await supabase
+    .from('technicians')
+    .update({ verified: nextVerified, updated_at: new Date().toISOString() })
+    .eq('id', techId);
+  if (error) {
+    throw new Error(
+      formatSupabaseError(error, 'Impossible de modifier le statut de vérification.')
+    );
+  }
+  emitSupabaseSync('technicians');
+}
+
+// --- Service Requests & Notifications ---
+
+export async function fetchMySupabaseServiceRequests(uid: string): Promise<{
+  sent: ServiceRequest[];
+  received: ServiceRequest[];
+}> {
+  const [sentRes, recvRes] = await Promise.all([
+    supabase
+      .from('service_requests')
+      .select('*')
+      .eq('client_uid', uid)
+      .order('created_at', { ascending: false })
+      .limit(100),
+    supabase
+      .from('service_requests')
+      .select('*')
+      .eq('technician_uid', uid)
+      .order('created_at', { ascending: false })
+      .limit(100),
+  ]);
+
+  if (sentRes.error && !isMissingTableError(sentRes.error)) {
+    console.warn('Supabase sent service_requests error:', sentRes.error.message);
+  }
+  if (recvRes.error && !isMissingTableError(recvRes.error)) {
+    console.warn('Supabase received service_requests error:', recvRes.error.message);
+  }
+
+  return {
+    sent: Array.isArray(sentRes.data)
+      ? (sentRes.data as Record<string, unknown>[]).map(mapServiceRequestRow)
+      : [],
+    received: Array.isArray(recvRes.data)
+      ? (recvRes.data as Record<string, unknown>[]).map(mapServiceRequestRow)
+      : [],
+  };
+}
+
+export async function createSupabaseServiceRequest(params: {
+  clientUid: string;
+  clientName: string;
+  clientPhone: string;
+  senderAvatarUrl: string;
+  technicianUid: string;
+  technicianName: string;
+  category: string;
+  city: string;
+  neighborhood: string;
+  description: string;
+  preferredDate: string;
+  estimatedBudgetFcfa: number;
+}): Promise<ServiceRequest> {
+  const nowIso = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('service_requests')
+    .insert({
+      client_uid: params.clientUid,
+      client_name: params.clientName,
+      client_phone: params.clientPhone,
+      technician_uid: params.technicianUid,
+      technician_name: params.technicianName,
+      category: params.category,
+      city: params.city,
+      neighborhood: params.neighborhood,
+      description: params.description,
+      preferred_date: params.preferredDate,
+      estimated_budget_fcfa: params.estimatedBudgetFcfa,
+      status: 'pending',
+      created_at: nowIso,
+      updated_at: nowIso,
+    })
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(
+      formatSupabaseError(error, "Impossible d'envoyer votre demande pour le moment.")
+    );
+  }
+
+  const created = mapServiceRequestRow(data as Record<string, unknown>);
+
+  if (params.technicianUid && params.technicianUid !== params.clientUid) {
+    await supabase.from('notifications').insert({
+      recipient_uid: params.technicianUid,
+      sender_uid: params.clientUid,
+      sender_name: params.clientName,
+      sender_avatar_url: params.senderAvatarUrl,
+      type: 'service_request',
+      title: `Nouvelle demande de service de ${params.clientName}`.slice(0, 120),
+      body: params.description.slice(0, 300),
+      context_title: `${params.category} · ${params.city}`.slice(0, 120),
+      related_id: created.id,
+      read: false,
+      created_at: nowIso,
+    });
+  }
+
+  emitSupabaseSync('service_requests');
+  return created;
+}
+
+export async function updateSupabaseServiceRequestStatus(params: {
+  requestId: string;
+  status: ServiceRequestStatus;
+  responseNote?: string;
+  actorUid: string;
+  actorName: string;
+  actorAvatarUrl: string;
+  recipientUid: string;
+  notificationTitle: string;
+  notificationBody: string;
+  contextTitle: string;
+}): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const updatePayload: Record<string, unknown> = {
+    status: params.status,
+    updated_at: nowIso,
+  };
+  if (params.responseNote) {
+    updatePayload.response_note = params.responseNote;
+  }
+
+  const { error } = await supabase
+    .from('service_requests')
+    .update(updatePayload)
+    .eq('id', params.requestId);
+
+  if (error) {
+    throw new Error(
+      formatSupabaseError(error, 'Impossible de mettre à jour le statut de la demande.')
+    );
+  }
+
+  if (params.recipientUid && params.recipientUid !== params.actorUid) {
+    await supabase.from('notifications').insert({
+      recipient_uid: params.recipientUid,
+      sender_uid: params.actorUid,
+      sender_name: params.actorName,
+      sender_avatar_url: params.actorAvatarUrl,
+      type: 'service_response',
+      title: params.notificationTitle.slice(0, 120),
+      body: params.notificationBody.slice(0, 300),
+      context_title: params.contextTitle.slice(0, 120),
+      related_id: params.requestId,
+      read: false,
+      created_at: nowIso,
+    });
+  }
+
+  emitSupabaseSync('service_requests');
+}
+
+export async function sendSupabaseServiceRequestResponse(params: {
+  requestId: string;
+  responseNote: string;
+  actorUid: string;
+  actorName: string;
+  actorAvatarUrl: string;
+  clientUid: string;
+  contextTitle: string;
+}): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const { error } = await supabase
+    .from('service_requests')
+    .update({
+      response_note: params.responseNote,
+      updated_at: nowIso,
+    })
+    .eq('id', params.requestId);
+
+  if (error) {
+    throw new Error(
+      formatSupabaseError(error, 'Impossible d’envoyer la réponse au client.')
+    );
+  }
+
+  if (params.clientUid && params.clientUid !== params.actorUid) {
+    await supabase.from('notifications').insert({
+      recipient_uid: params.clientUid,
+      sender_uid: params.actorUid,
+      sender_name: params.actorName,
+      sender_avatar_url: params.actorAvatarUrl,
+      type: 'service_response',
+      title: `Réponse de ${params.actorName} à votre demande`.slice(0, 120),
+      body: params.responseNote.slice(0, 300),
+      context_title: params.contextTitle.slice(0, 120),
+      related_id: params.requestId,
+      read: false,
+      created_at: nowIso,
+    });
+  }
+
+  emitSupabaseSync('service_requests');
+}
+
+export async function fetchMySupabaseNotifications(uid: string): Promise<AppNotification[]> {
+  const { data, error } = await supabase
+    .from('notifications')
+    .select('*')
+    .eq('recipient_uid', uid)
+    .order('created_at', { ascending: false })
+    .limit(100);
+
+  if (error || !Array.isArray(data)) {
+    if (error && !isMissingTableError(error)) {
+      console.warn('Supabase notifications fetch error:', error.message);
+    }
+    return [];
+  }
+  return (data as Record<string, unknown>[]).map(mapNotificationRow);
+}
+
+export async function markSupabaseNotificationRead(notificationId: string): Promise<void> {
+  await supabase.from('notifications').update({ read: true }).eq('id', notificationId);
+  emitSupabaseSync('notifications');
+}
+
+export async function markAllSupabaseNotificationsRead(notificationIds: string[]): Promise<void> {
+  if (notificationIds.length === 0) return;
+  await supabase.from('notifications').update({ read: true }).in('id', notificationIds);
+  emitSupabaseSync('notifications');
+}
+
+export async function deleteSupabaseNotification(notificationId: string): Promise<void> {
+  await supabase.from('notifications').delete().eq('id', notificationId);
+  emitSupabaseSync('notifications');
+}
+
+// --- Direct FJ Messages ---
+
+export async function fetchMySupabaseFjMessages(uid: string): Promise<FjMessage[]> {
+  const [sentRes, recvRes] = await Promise.all([
+    supabase
+      .from('fj_messages')
+      .select('*')
+      .eq('sender_uid', uid)
+      .order('created_at', { ascending: true })
+      .limit(150),
+    supabase
+      .from('fj_messages')
+      .select('*')
+      .eq('recipient_uid', uid)
+      .order('created_at', { ascending: true })
+      .limit(150),
+  ]);
+
+  const combined = new Map<string, FjMessage>();
+  for (const list of [sentRes.data, recvRes.data]) {
+    if (Array.isArray(list)) {
+      for (const row of list as Record<string, unknown>[]) {
+        const msg = mapFjMessageRow(row);
+        combined.set(msg.id, msg);
+      }
+    }
+  }
+  return Array.from(combined.values()).sort(
+    (a, b) => Date.parse(String(a.createdAt || '')) - Date.parse(String(b.createdAt || ''))
+  );
+}
+
+export async function sendSupabaseFjMessage(params: {
+  senderUid: string;
+  senderName: string;
+  senderAvatarUrl: string;
+  recipientUid: string;
+  recipientName: string;
+  contextTitle: string;
+  text: string;
+  notificationTitle?: string;
+}): Promise<FjMessage> {
+  const nowIso = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('fj_messages')
+    .insert({
+      sender_uid: params.senderUid,
+      sender_name: params.senderName,
+      sender_avatar_url: params.senderAvatarUrl,
+      recipient_uid: params.recipientUid,
+      recipient_name: params.recipientName,
+      context_title: params.contextTitle,
+      text: params.text,
+      created_at: nowIso,
+    })
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(
+      formatSupabaseError(error, "Impossible d'envoyer le message pour le moment.")
+    );
+  }
+
+  const created = mapFjMessageRow(data as Record<string, unknown>);
+
+  if (params.recipientUid && params.recipientUid !== params.senderUid) {
+    await supabase.from('notifications').insert({
+      recipient_uid: params.recipientUid,
+      sender_uid: params.senderUid,
+      sender_name: params.senderName,
+      sender_avatar_url: params.senderAvatarUrl,
+      type: 'message',
+      title: (params.notificationTitle || `Nouveau message de ${params.senderName}`).slice(0, 120),
+      body: params.text.slice(0, 300),
+      context_title: (params.contextTitle || 'Discussion FJ Cameroun').slice(0, 120),
+      related_id: created.id,
+      read: false,
+      created_at: nowIso,
+    });
+  }
+
+  emitSupabaseSync('fj_messages');
+  return created;
+}
+
+// --- Follows, Favorites, Reviews ---
+
+export async function fetchMySupabaseFollows(uid: string): Promise<{
+  follows: FollowItem[];
+  followers: FollowItem[];
+}> {
+  const [f1, f2] = await Promise.all([
+    supabase.from('follows').select('*').eq('follower_uid', uid).limit(300),
+    supabase.from('follows').select('*').eq('target_tech_id', uid).limit(150),
+  ]);
+  return {
+    follows: Array.isArray(f1.data) ? (f1.data as Record<string, unknown>[]).map(mapFollowRow) : [],
+    followers: Array.isArray(f2.data)
+      ? (f2.data as Record<string, unknown>[]).map(mapFollowRow)
+      : [],
+  };
+}
+
+export async function toggleSupabaseFollow(params: {
+  followerUid: string;
+  targetTechId: string;
+  targetName: string;
+  followerName: string;
+  followerAvatarUrl: string;
+  targetAvatarUrl: string;
+  existingId?: string;
+}): Promise<'added' | 'removed'> {
+  const followId = params.existingId || `${params.followerUid}_${params.targetTechId}`;
+  if (params.existingId) {
+    const { error } = await supabase.from('follows').delete().eq('id', followId);
+    if (error) {
+      throw new Error(formatSupabaseError(error, 'Impossible de modifier votre abonnement.'));
+    }
+    emitSupabaseSync('follows');
+    return 'removed';
+  }
+
+  const { error } = await supabase.from('follows').upsert(
+    {
+      id: followId,
+      follower_uid: params.followerUid,
+      target_tech_id: params.targetTechId,
+      target_name: params.targetName,
+      follower_name: params.followerName,
+      follower_avatar_url: params.followerAvatarUrl,
+      target_avatar_url: params.targetAvatarUrl,
+      created_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+  if (error) {
+    throw new Error(formatSupabaseError(error, 'Impossible de vous abonner pour le moment.'));
+  }
+  emitSupabaseSync('follows');
+  return 'added';
+}
+
+export async function fetchMySupabaseFavorites(uid: string): Promise<FavoriteItem[]> {
+  const { data, error } = await supabase
+    .from('favorites')
+    .select('*')
+    .eq('user_uid', uid)
+    .limit(200);
+  if (error || !Array.isArray(data)) return [];
+  return (data as Record<string, unknown>[]).map(mapFavoriteRow);
+}
+
+export async function toggleSupabaseFavorite(params: {
+  userUid: string;
+  tech: TechnicianProfile;
+  existingId?: string;
+}): Promise<'added' | 'removed'> {
+  const favId = params.existingId || `${params.userUid}_${params.tech.uid}`;
+  if (params.existingId) {
+    const { error } = await supabase.from('favorites').delete().eq('id', favId);
+    if (error) {
+      throw new Error(formatSupabaseError(error, 'Impossible de retirer ce favori.'));
+    }
+    emitSupabaseSync('favorites');
+    return 'removed';
+  }
+
+  const { error } = await supabase.from('favorites').upsert(
+    {
+      id: favId,
+      user_uid: params.userUid,
+      technician_id: params.tech.id,
+      technician_uid: params.tech.uid,
+      technician_name: params.tech.name.slice(0, 80),
+      specialty: params.tech.specialty.slice(0, 50),
+      city: params.tech.city.slice(0, 50),
+      neighborhood: (params.tech.neighborhood || '').slice(0, 80),
+      hourly_rate_fcfa: Math.min(5000000, Math.max(0, Number(params.tech.hourlyRateFcfa) || 0)),
+      avatar_url: (params.tech.avatarUrl || '').slice(0, 1000),
+      whatsapp_phone: (params.tech.whatsappPhone || '').slice(0, 30),
+      created_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+  if (error) {
+    throw new Error(formatSupabaseError(error, 'Impossible d’ajouter aux favoris.'));
+  }
+  emitSupabaseSync('favorites');
+  return 'added';
+}
+
+export async function fetchSupabaseReviews(
+  technicianId?: string,
+  limitCount = 100
+): Promise<ReviewItem[]> {
+  let req = supabase
+    .from('reviews')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(limitCount);
+  if (technicianId) {
+    req = req.eq('technician_id', technicianId);
+  }
+  const { data, error } = await req;
+  if (error || !Array.isArray(data)) return [];
+  return (data as Record<string, unknown>[]).map(mapReviewRow);
+}
+
+export async function createSupabaseReview(params: {
+  authorUid: string;
+  authorName: string;
+  technicianId: string;
+  rating: number;
+  comment: string;
+}): Promise<ReviewItem> {
+  const { data, error } = await supabase
+    .from('reviews')
+    .insert({
+      author_uid: params.authorUid,
+      author_name: params.authorName,
+      technician_id: params.technicianId,
+      rating: params.rating,
+      comment: params.comment,
+      created_at: new Date().toISOString(),
+    })
+    .select('*')
+    .single();
+  if (error || !data) {
+    throw new Error(formatSupabaseError(error, "Impossible d'enregistrer votre avis pour le moment."));
+  }
+  emitSupabaseSync('reviews');
+  return mapReviewRow(data as Record<string, unknown>);
+}
+
+// --- Boutique (Shops, Products, Orders) ---
+
+export async function fetchSupabaseShops(limitCount = 100): Promise<ShopStorefront[]> {
+  const { data, error } = await supabase
+    .from('shops')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(limitCount);
+  if (error || !Array.isArray(data)) return [];
+  return (data as Record<string, unknown>[]).map(mapShopRow);
+}
+
+export async function createSupabaseShop(params: {
+  ownerUid: string;
+  ownerName: string;
+  ownerAvatarUrl: string;
+  whatsappPhone: string;
+  name: string;
+  city: string;
+  category: string;
+  description: string;
+  logoUrl: string;
+  accentColor: string;
+}): Promise<ShopStorefront> {
+  const nowIso = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('shops')
+    .insert({
+      owner_uid: params.ownerUid,
+      owner_name: params.ownerName,
+      owner_avatar_url: params.ownerAvatarUrl,
+      whatsapp_phone: params.whatsappPhone,
+      name: params.name,
+      city: params.city,
+      category: params.category,
+      description: params.description,
+      logo_url: params.logoUrl,
+      accent_color: params.accentColor,
+      created_at: nowIso,
+      updated_at: nowIso,
+    })
+    .select('*')
+    .single();
+  if (error || !data) {
+    throw new Error(formatSupabaseError(error, 'Impossible de créer la boutique pour le moment.'));
+  }
+  emitSupabaseSync('shops');
+  return mapShopRow(data as Record<string, unknown>);
+}
+
+export async function fetchSupabaseBoutiqueItems(limitCount = 100): Promise<BoutiqueProduct[]> {
+  const { data, error } = await supabase
+    .from('boutique_items')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(limitCount);
+  if (error || !Array.isArray(data)) return [];
+  return (data as Record<string, unknown>[]).map(mapBoutiqueItemRow);
+}
+
+export async function createSupabaseBoutiqueItem(params: {
+  ownerUid: string;
+  ownerName: string;
+  ownerAvatarUrl: string;
+  whatsappPhone: string;
+  shopId: string;
+  shopName: string;
+  shopLogoUrl: string;
+  title: string;
+  category: string;
+  brand: string;
+  priceFcfa: number;
+  stockCity: string;
+  description: string;
+  imageUrls: string[];
+  accentColor: string;
+}): Promise<BoutiqueProduct> {
+  const { data, error } = await supabase
+    .from('boutique_items')
+    .insert({
+      owner_uid: params.ownerUid,
+      owner_name: params.ownerName,
+      owner_avatar_url: params.ownerAvatarUrl,
+      whatsapp_phone: params.whatsappPhone,
+      shop_id: params.shopId,
+      shop_name: params.shopName,
+      shop_logo_url: params.shopLogoUrl,
+      title: params.title,
+      category: params.category,
+      brand: params.brand,
+      price_fcfa: params.priceFcfa,
+      stock_city: params.stockCity,
+      description: params.description,
+      image_urls: params.imageUrls,
+      accent_color: params.accentColor,
+      created_at: new Date().toISOString(),
+    })
+    .select('*')
+    .single();
+  if (error || !data) {
+    throw new Error(formatSupabaseError(error, 'Impossible de publier le produit pour le moment.'));
+  }
+  emitSupabaseSync('boutique_items');
+  return mapBoutiqueItemRow(data as Record<string, unknown>);
+}
+
+export async function fetchMySupabaseOrders(uid: string): Promise<BoutiqueOrder[]> {
+  const { data, error } = await supabase
+    .from('orders')
+    .select('*')
+    .eq('buyer_uid', uid)
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (error || !Array.isArray(data)) return [];
+  return (data as Record<string, unknown>[]).map(mapOrderRow);
+}
+
+export async function createSupabaseOrder(params: {
+  buyerUid: string;
+  buyerName: string;
+  buyerPhone: string;
+  city: string;
+  deliveryAddress: string;
+  itemTitles: string[];
+  totalFcfa: number;
+}): Promise<BoutiqueOrder> {
+  const nowIso = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('orders')
+    .insert({
+      buyer_uid: params.buyerUid,
+      buyer_name: params.buyerName,
+      buyer_phone: params.buyerPhone,
+      city: params.city,
+      delivery_address: params.deliveryAddress,
+      item_titles: params.itemTitles,
+      total_fcfa: params.totalFcfa,
+      status: 'pending',
+      created_at: nowIso,
+      updated_at: nowIso,
+    })
+    .select('*')
+    .single();
+  if (error || !data) {
+    throw new Error(
+      formatSupabaseError(error, 'Impossible d’enregistrer la commande. Réessayez.')
+    );
+  }
+  emitSupabaseSync('orders');
+  return mapOrderRow(data as Record<string, unknown>);
+}
+
+export async function updateSupabaseOrderStatus(
+  orderId: string,
+  status: BoutiqueOrder['status']
+): Promise<void> {
+  const { error } = await supabase
+    .from('orders')
+    .update({ status, updated_at: new Date().toISOString() })
+    .eq('id', orderId);
+  if (error) {
+    throw new Error(formatSupabaseError(error, 'Impossible de mettre à jour cette commande.'));
+  }
+  emitSupabaseSync('orders');
+}
+
+// --- Companies & Quotes ---
+
+export async function fetchSupabaseCompanies(limitCount = 100): Promise<CompanyListing[]> {
+  const { data, error } = await supabase
+    .from('companies')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(limitCount);
+  if (error || !Array.isArray(data)) return [];
+  return (data as Record<string, unknown>[]).map(mapCompanyRow);
+}
+
+export async function createSupabaseCompany(params: {
+  ownerUid: string;
+  ownerName: string;
+  ownerAvatarUrl: string;
+  whatsappPhone: string;
+  name: string;
+  sector: string;
+  city: string;
+  neighborhood: string;
+  teamSize: string;
+  certifications: string;
+  description: string;
+  startingBudgetFcfa: number;
+  mediaType: 'none' | 'photos';
+  mediaUrls: string[];
+}): Promise<CompanyListing> {
+  const { data, error } = await supabase
+    .from('companies')
+    .insert({
+      owner_uid: params.ownerUid,
+      owner_name: params.ownerName,
+      owner_avatar_url: params.ownerAvatarUrl,
+      whatsapp_phone: params.whatsappPhone,
+      name: params.name,
+      sector: params.sector,
+      city: params.city,
+      neighborhood: params.neighborhood,
+      team_size: params.teamSize,
+      certifications: params.certifications,
+      description: params.description,
+      starting_budget_fcfa: params.startingBudgetFcfa,
+      media_type: params.mediaType,
+      media_urls: params.mediaUrls,
+      thumbnail_url: '',
+      created_at: new Date().toISOString(),
+    })
+    .select('*')
+    .single();
+  if (error || !data) {
+    throw new Error(
+      formatSupabaseError(error, "Impossible d'inscrire l'entreprise pour le moment.")
+    );
+  }
+  emitSupabaseSync('companies');
+  return mapCompanyRow(data as Record<string, unknown>);
+}
+
+export async function fetchMySupabaseQuotes(uid: string): Promise<CompanyQuote[]> {
+  const { data, error } = await supabase
+    .from('quotes')
+    .select('*')
+    .eq('client_uid', uid)
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (error || !Array.isArray(data)) return [];
+  return (data as Record<string, unknown>[]).map(mapQuoteRow);
+}
+
+export async function createSupabaseQuote(params: {
+  clientUid: string;
+  clientName: string;
+  clientPhone: string;
+  companyId: string;
+  companyName: string;
+  city: string;
+  projectType: string;
+  details: string;
+}): Promise<CompanyQuote> {
+  const nowIso = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('quotes')
+    .insert({
+      client_uid: params.clientUid,
+      client_name: params.clientName,
+      client_phone: params.clientPhone,
+      company_id: params.companyId,
+      company_name: params.companyName,
+      city: params.city,
+      project_type: params.projectType,
+      details: params.details,
+      status: 'pending',
+      created_at: nowIso,
+      updated_at: nowIso,
+    })
+    .select('*')
+    .single();
+  if (error || !data) {
+    throw new Error(
+      formatSupabaseError(error, "Impossible d'envoyer la demande de devis pour le moment.")
+    );
+  }
+  emitSupabaseSync('quotes');
+  return mapQuoteRow(data as Record<string, unknown>);
+}
+
+export async function updateSupabaseQuoteStatus(
+  quoteId: string,
+  status: CompanyQuote['status']
+): Promise<void> {
+  const { error } = await supabase
+    .from('quotes')
+    .update({ status, updated_at: new Date().toISOString() })
+    .eq('id', quoteId);
+  if (error) {
+    throw new Error(formatSupabaseError(error, 'Impossible de mettre à jour ce devis.'));
+  }
+  emitSupabaseSync('quotes');
+}
+
+// --- Video Likes & Comments ---
+
+export async function fetchSupabaseVideoLikes(limitCount = 400): Promise<VideoLike[]> {
+  const { data, error } = await supabase.from('video_likes').select('*').limit(limitCount);
+  if (error || !Array.isArray(data)) return [];
+  return (data as Record<string, unknown>[]).map(mapVideoLikeRow);
+}
+
+export async function fetchMySupabaseVideoLikes(uid: string): Promise<VideoLike[]> {
+  const { data, error } = await supabase
+    .from('video_likes')
+    .select('*')
+    .eq('user_uid', uid)
+    .limit(300);
+  if (error || !Array.isArray(data)) return [];
+  return (data as Record<string, unknown>[]).map(mapVideoLikeRow);
+}
+
+export async function toggleSupabaseVideoLike(params: {
+  videoId: string;
+  userUid: string;
+  existingId?: string;
+}): Promise<'added' | 'removed'> {
+  const likeId = params.existingId || `${params.videoId}_${params.userUid}`;
+  if (params.existingId) {
+    const { error } = await supabase.from('video_likes').delete().eq('id', likeId);
+    if (error) {
+      throw new Error(formatSupabaseError(error, "Impossible d'enregistrer votre J'aime."));
+    }
+    emitSupabaseSync('video_likes');
+    return 'removed';
+  }
+
+  const { error } = await supabase.from('video_likes').upsert(
+    {
+      id: likeId,
+      video_id: params.videoId,
+      user_uid: params.userUid,
+      created_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+  if (error) {
+    throw new Error(formatSupabaseError(error, "Impossible d'enregistrer votre J'aime."));
+  }
+  emitSupabaseSync('video_likes');
+  return 'added';
+}
+
+export async function fetchSupabaseVideoComments(
+  videoId?: string,
+  limitCount = 150
+): Promise<VideoComment[]> {
+  let req = supabase
+    .from('video_comments')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(limitCount);
+  if (videoId) {
+    req = req.eq('video_id', videoId);
+  }
+  const { data, error } = await req;
+  if (error || !Array.isArray(data)) return [];
+  return (data as Record<string, unknown>[]).map(mapVideoCommentRow);
+}
+
+export async function createSupabaseVideoComment(params: {
+  videoId: string;
+  authorUid: string;
+  authorName: string;
+  authorAvatarUrl: string;
+  text: string;
+}): Promise<VideoComment> {
+  const { data, error } = await supabase
+    .from('video_comments')
+    .insert({
+      video_id: params.videoId,
+      author_uid: params.authorUid,
+      author_name: params.authorName,
+      author_avatar_url: params.authorAvatarUrl,
+      text: params.text,
+      created_at: new Date().toISOString(),
+    })
+    .select('*')
+    .single();
+  if (error || !data) {
+    throw new Error(
+      formatSupabaseError(error, 'Impossible de publier le commentaire pour le moment.')
+    );
+  }
+  emitSupabaseSync('video_comments');
+  return mapVideoCommentRow(data as Record<string, unknown>);
+}
+
+export async function deleteSupabaseTableRow(
+  table: 'technicians' | 'shops' | 'boutique_items' | 'companies' | 'video_comments',
+  id: string
+): Promise<void> {
+  const { error } = await supabase.from(table).delete().eq('id', id);
+  if (error) {
+    throw new Error(formatSupabaseError(error, 'Suppression refusée ou impossible.'));
+  }
+  emitSupabaseSync(table);
+}
+
+// --- Admin Bulk Fetch ---
+
+export async function fetchAdminSupabaseSnapshot(): Promise<{
+  users: UserAccount[];
+  serviceRequests: ServiceRequest[];
+  orders: BoutiqueOrder[];
+  quotes: CompanyQuote[];
+  messages: FjMessage[];
+  follows: FollowItem[];
+}> {
+  const [profRes, reqRes, ordRes, quoRes, msgRes, folRes] = await Promise.all([
+    supabase.from('profiles').select('*').limit(300),
+    supabase.from('service_requests').select('*').order('created_at', { ascending: false }).limit(150),
+    supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(150),
+    supabase.from('quotes').select('*').order('created_at', { ascending: false }).limit(150),
+    supabase.from('fj_messages').select('*').order('created_at', { ascending: false }).limit(150),
+    supabase.from('follows').select('*').limit(300),
+  ]);
+
+  return {
+    users: Array.isArray(profRes.data)
+      ? (profRes.data as Record<string, unknown>[]).map(mapProfileRowToUserAccount)
+      : [],
+    serviceRequests: Array.isArray(reqRes.data)
+      ? (reqRes.data as Record<string, unknown>[]).map(mapServiceRequestRow)
+      : [],
+    orders: Array.isArray(ordRes.data)
+      ? (ordRes.data as Record<string, unknown>[]).map(mapOrderRow)
+      : [],
+    quotes: Array.isArray(quoRes.data)
+      ? (quoRes.data as Record<string, unknown>[]).map(mapQuoteRow)
+      : [],
+    messages: Array.isArray(msgRes.data)
+      ? (msgRes.data as Record<string, unknown>[]).map(mapFjMessageRow)
+      : [],
+    follows: Array.isArray(folRes.data)
+      ? (folRes.data as Record<string, unknown>[]).map(mapFollowRow)
+      : [],
+  };
+}

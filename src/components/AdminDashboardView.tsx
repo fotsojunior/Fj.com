@@ -51,6 +51,13 @@ import {
   deleteSupabaseStatut,
   fetchSupabaseProfiles,
 } from '../lib/supabase';
+import {
+  deleteSupabaseTableRow,
+  fetchAdminSupabaseSnapshot,
+  toggleSupabaseTechnicianVerified,
+  updateSupabaseOrderStatus,
+  updateSupabaseQuoteStatus,
+} from '../lib/supabaseDb';
 import { getTimestampMillis } from '../lib/notifications';
 import {
   formatDurationHuman,
@@ -293,6 +300,13 @@ function AdminDashboardContent({
           updatedAt: p.updated_at,
         }))
       );
+      const snap = await fetchAdminSupabaseSnapshot();
+      if (!active) return;
+      setServiceRequests(snap.serviceRequests);
+      setOrders(snap.orders);
+      setQuotes(snap.quotes);
+      setMessages(snap.messages);
+      setFollows(snap.follows);
       setLoadingAdminData(false);
     };
     void loadProfiles();
@@ -1049,10 +1063,13 @@ function AdminDashboardContent({
     const key = `verify:${tech.id}`;
     setBusyActionKey(key);
     try {
-      await updateDoc(doc(db, 'technicians', tech.id), {
-        verified: !tech.verified,
-        updatedAt: serverTimestamp(),
-      });
+      await toggleSupabaseTechnicianVerified(tech.id, !tech.verified);
+      if (firebaseAuth.currentUser?.uid === currentUser.uid) {
+        await updateDoc(doc(db, 'technicians', tech.id), {
+          verified: !tech.verified,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
       onNotify(
         !tech.verified
           ? `${tech.name} est maintenant marqué comme technicien vérifié.`
@@ -1081,7 +1098,17 @@ function AdminDashboardContent({
         await deleteSupabaseStatut(docId);
         onStoryDeleted?.(docId);
       } else {
-        await deleteDoc(doc(db, collectionName, docId));
+        const tableMap = {
+          technicians: 'technicians',
+          shops: 'shops',
+          boutiqueItems: 'boutique_items',
+          companies: 'companies',
+          videoComments: 'video_comments',
+        } as const;
+        await deleteSupabaseTableRow(tableMap[collectionName], docId);
+        if (firebaseAuth.currentUser?.uid === currentUser.uid) {
+          await deleteDoc(doc(db, collectionName, docId)).catch(() => {});
+        }
       }
       setPendingDeleteKey(null);
       onNotify(`Élément supprimé : ${label}`);
@@ -1097,10 +1124,8 @@ function AdminDashboardContent({
     if (order.status === nextStatus) return;
     setBusyActionKey(`order:${order.id}`);
     try {
-      await updateDoc(doc(db, 'orders', order.id), {
-        status: nextStatus,
-        updatedAt: serverTimestamp(),
-      });
+      await updateSupabaseOrderStatus(order.id, nextStatus);
+      setOrders((prev) => prev.map((o) => (o.id === order.id ? { ...o, status: nextStatus } : o)));
       onNotify(`Commande #${order.id.slice(0, 6)} mise à jour (${nextStatus}).`);
     } catch (err) {
       console.error('Admin update order error:', err);
@@ -1114,10 +1139,8 @@ function AdminDashboardContent({
     if (quote.status === nextStatus) return;
     setBusyActionKey(`quote:${quote.id}`);
     try {
-      await updateDoc(doc(db, 'quotes', quote.id), {
-        status: nextStatus,
-        updatedAt: serverTimestamp(),
-      });
+      await updateSupabaseQuoteStatus(quote.id, nextStatus);
+      setQuotes((prev) => prev.map((q) => (q.id === quote.id ? { ...q, status: nextStatus } : q)));
       onNotify(`Devis #${quote.id.slice(0, 6)} mis à jour (${nextStatus}).`);
     } catch (err) {
       console.error('Admin update quote error:', err);

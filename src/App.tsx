@@ -2,19 +2,14 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   collection,
-  deleteDoc,
   doc,
-  getDoc,
   increment,
   limit,
   onSnapshot,
   orderBy,
   query,
-  serverTimestamp,
-  setDoc,
   updateDoc,
   where,
-  writeBatch,
 } from 'firebase/firestore';
 import {
   AlertCircle,
@@ -100,6 +95,32 @@ import {
   upsertUserProfile,
   type AppUser as User,
 } from './lib/supabase';
+import {
+  SUPABASE_SYNC_EVENT,
+  deleteSupabaseNotification,
+  fetchMySupabaseFavorites,
+  fetchMySupabaseFjMessages,
+  fetchMySupabaseFollows,
+  fetchMySupabaseNotifications,
+  fetchMySupabaseOrders,
+  fetchMySupabaseProfile,
+  fetchMySupabaseQuotes,
+  fetchMySupabaseServiceRequests,
+  fetchMySupabaseTechnician,
+  fetchMySupabaseVideoLikes,
+  fetchSupabaseBoutiqueItems,
+  fetchSupabaseCompanies,
+  fetchSupabaseReviews,
+  fetchSupabaseShops,
+  fetchSupabaseTechnicians,
+  fetchSupabaseVideoComments,
+  fetchSupabaseVideoLikes,
+  markAllSupabaseNotificationsRead,
+  markSupabaseNotificationRead,
+  toggleSupabaseFavorite,
+  toggleSupabaseFollow,
+  toggleSupabaseVideoLike,
+} from './lib/supabaseDb';
 import {
   consumeTopBackHandler,
   getBackStackCount,
@@ -319,20 +340,32 @@ function mapTechnicianDoc(id: string, data: Record<string, unknown>): Technician
   };
 }
 
-async function commitUpdatesInChunks(
-  items: Array<{ id: string }>,
-  collectionName: string,
-  payload: Record<string, unknown>
-): Promise<void> {
-  const CHUNK_SIZE = 400;
-  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
-    const batch = writeBatch(db);
-    const slice = items.slice(i, i + CHUNK_SIZE);
-    for (const item of slice) {
-      batch.update(doc(db, collectionName, item.id), payload);
-    }
-    await batch.commit();
+function mergeItemsById<T extends { id: string }>(primary: T[], secondary: T[]): T[] {
+  const map = new Map<string, T>();
+  for (const item of primary) {
+    if (item.id) map.set(item.id, item);
   }
+  for (const item of secondary) {
+    if (item.id && !map.has(item.id)) map.set(item.id, item);
+  }
+  return Array.from(map.values());
+}
+
+function mergeTechniciansByIdentity(
+  primary: TechnicianProfile[],
+  secondary: TechnicianProfile[]
+): TechnicianProfile[] {
+  const map = new Map<string, TechnicianProfile>();
+  const seenUids = new Set<string>();
+  for (const item of primary) {
+    if (item.id) map.set(item.id, item);
+    if (item.uid) seenUids.add(item.uid);
+  }
+  for (const item of secondary) {
+    if (!item.id || map.has(item.id) || (item.uid && seenUids.has(item.uid))) continue;
+    map.set(item.id, item);
+  }
+  return Array.from(map.values());
 }
 
 export default function App() {
@@ -401,7 +434,6 @@ export default function App() {
   const isAdminAccount = isAuthorizedAdminUser(currentUser);
   const trackedViewName = routeView.kind === 'tab' ? routeView.tab : routeView.kind;
   useUserUsageTracker(currentUser, userAccount, trackedViewName);
-  const bootstrappedUserDocUidRef = useRef<string | null>(null);
 
   // Search & Filters on Accueil
   const [searchQuery, setSearchQuery] = useState('');
@@ -2251,14 +2283,82 @@ export default function App() {
     };
   }, [refreshSupabasePosts, refreshSupabaseStatuts]);
 
-  // Public listeners (reviews, shops, likes/comments preview)
+  // Public listeners (reviews, shops, likes/comments preview: Supabase + legacy Firestore merge)
   useEffect(() => {
+    let active = true;
+    let fsReviews: ReviewItem[] = [];
+    let sbReviews: ReviewItem[] = [];
+    let fsShops: ShopStorefront[] = [];
+    let sbShops: ShopStorefront[] = [];
+    let fsVideoLikes: VideoLike[] = [];
+    let sbVideoLikes: VideoLike[] = [];
+    let fsVideoComments: VideoComment[] = [];
+    let sbVideoComments: VideoComment[] = [];
+
+    const syncAll = () => {
+      if (!active) return;
+      setReviews(mergeItemsById(sbReviews, fsReviews));
+      setRemoteShops(mergeItemsById(sbShops, fsShops));
+      setVideoLikes(mergeItemsById(sbVideoLikes, fsVideoLikes));
+      setVideoComments(mergeItemsById(sbVideoComments, fsVideoComments));
+    };
+
+    const loadPublicSupabase = async () => {
+      try {
+        const [r, s, l, c] = await Promise.all([
+          fetchSupabaseReviews(undefined, 100),
+          fetchSupabaseShops(100),
+          fetchSupabaseVideoLikes(400),
+          fetchSupabaseVideoComments(undefined, 150),
+        ]);
+        if (!active) return;
+        sbReviews = r;
+        sbShops = s;
+        sbVideoLikes = l;
+        sbVideoComments = c;
+        syncAll();
+      } catch {
+        // Keep existing state on transient errors
+      }
+    };
+
+    void loadPublicSupabase();
+
+    const handleSync = (event: Event) => {
+      const scope = (event as CustomEvent<{ scope?: string }>).detail?.scope;
+      if (
+        !scope ||
+        scope === 'reviews' ||
+        scope === 'shops' ||
+        scope === 'video_likes' ||
+        scope === 'video_comments'
+      ) {
+        void loadPublicSupabase();
+      }
+    };
+    window.addEventListener(SUPABASE_SYNC_EVENT, handleSync);
+
+    const publicChannel = supabase
+      .channel('fj-public-collections')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'reviews' }, () => {
+        void loadPublicSupabase();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'shops' }, () => {
+        void loadPublicSupabase();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'video_likes' }, () => {
+        void loadPublicSupabase();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'video_comments' }, () => {
+        void loadPublicSupabase();
+      })
+      .subscribe();
 
     const reviewsQuery = query(collection(db, 'reviews'), orderBy('createdAt', 'desc'), limit(100));
     const unsubReviews = onSnapshot(
       reviewsQuery,
       (snap) => {
-        const items: ReviewItem[] = snap.docs.map((d) => {
+        fsReviews = snap.docs.map((d) => {
           const data = d.data();
           return {
             id: d.id,
@@ -2270,7 +2370,7 @@ export default function App() {
             createdAt: data.createdAt,
           };
         });
-        setReviews(items);
+        syncAll();
       },
       (err) => {
         if (isFirestoreOfflineError(err)) return;
@@ -2281,26 +2381,25 @@ export default function App() {
     const unsubShops = onSnapshot(
       query(collection(db, 'shops'), orderBy('createdAt', 'desc'), limit(100)),
       (snap) => {
-        setRemoteShops(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              ownerUid: String(data.ownerUid || ''),
-              ownerName: String(data.ownerName || ''),
-              ownerAvatarUrl: String(data.ownerAvatarUrl || ''),
-              whatsappPhone: String(data.whatsappPhone || ''),
-              name: String(data.name || ''),
-              city: String(data.city || ''),
-              category: String(data.category || ''),
-              description: String(data.description || ''),
-              logoUrl: String(data.logoUrl || ''),
-              accentColor: String(data.accentColor || '#2563EB'),
-              createdAt: data.createdAt,
-              updatedAt: data.updatedAt,
-            };
-          })
-        );
+        fsShops = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ownerUid: String(data.ownerUid || ''),
+            ownerName: String(data.ownerName || ''),
+            ownerAvatarUrl: String(data.ownerAvatarUrl || ''),
+            whatsappPhone: String(data.whatsappPhone || ''),
+            name: String(data.name || ''),
+            city: String(data.city || ''),
+            category: String(data.category || ''),
+            description: String(data.description || ''),
+            logoUrl: String(data.logoUrl || ''),
+            accentColor: String(data.accentColor || '#2563EB'),
+            createdAt: data.createdAt,
+            updatedAt: data.updatedAt,
+          };
+        });
+        syncAll();
       },
       (err) => {
         if (isFirestoreOfflineError(err)) return;
@@ -2311,17 +2410,16 @@ export default function App() {
     const unsubVideoLikes = onSnapshot(
       query(collection(db, 'videoLikes'), limit(400)),
       (snap) => {
-        setVideoLikes(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              videoId: String(data.videoId || ''),
-              userUid: String(data.userUid || ''),
-              createdAt: data.createdAt,
-            };
-          })
-        );
+        fsVideoLikes = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            videoId: String(data.videoId || ''),
+            userUid: String(data.userUid || ''),
+            createdAt: data.createdAt,
+          };
+        });
+        syncAll();
       },
       (err) => {
         if (isFirestoreOfflineError(err)) return;
@@ -2332,20 +2430,19 @@ export default function App() {
     const unsubVideoComments = onSnapshot(
       query(collection(db, 'videoComments'), orderBy('createdAt', 'desc'), limit(150)),
       (snap) => {
-        setVideoComments(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              videoId: String(data.videoId || ''),
-              authorUid: String(data.authorUid || ''),
-              authorName: String(data.authorName || ''),
-              authorAvatarUrl: String(data.authorAvatarUrl || ''),
-              text: String(data.text || ''),
-              createdAt: data.createdAt,
-            };
-          })
-        );
+        fsVideoComments = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            videoId: String(data.videoId || ''),
+            authorUid: String(data.authorUid || ''),
+            authorName: String(data.authorName || ''),
+            authorAvatarUrl: String(data.authorAvatarUrl || ''),
+            text: String(data.text || ''),
+            createdAt: data.createdAt,
+          };
+        });
+        syncAll();
       },
       (err) => {
         if (isFirestoreOfflineError(err)) return;
@@ -2354,6 +2451,9 @@ export default function App() {
     );
 
     return () => {
+      active = false;
+      window.removeEventListener(SUPABASE_SYNC_EVENT, handleSync);
+      void supabase.removeChannel(publicChannel);
       unsubReviews();
       unsubShops();
       unsubVideoLikes();
@@ -2365,9 +2465,67 @@ export default function App() {
     setTechniciansLimit(24);
   }, [selectedCity]);
 
-  // Paginated & city-scoped listener for technicians
+  // Paginated & city-scoped listener for technicians (Supabase + legacy Firestore merge)
   useEffect(() => {
+    let active = true;
     const isAllCities = selectedCity === 'Toutes les villes';
+    let fsTechs: TechnicianProfile[] = [];
+    let sbTechs: TechnicianProfile[] = [];
+
+    const syncTechs = (shouldPersistCache: boolean) => {
+      if (!active) return;
+      const merged = mergeTechniciansByIdentity(sbTechs, fsTechs);
+      setRemoteTechnicians(merged);
+      if (isAllCities && shouldPersistCache && merged.length > 0) {
+        try {
+          localStorage.setItem(CACHED_TECHNICIANS_KEY, JSON.stringify(merged.slice(0, 24)));
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+      setHasMoreTechnicians(
+        fsTechs.length >= techniciansLimit || sbTechs.length >= techniciansLimit
+      );
+      setLoadingMoreTechnicians(false);
+      setTechniciansLoading(false);
+    };
+
+    const loadSupabaseTechs = async () => {
+      try {
+        const items = await fetchSupabaseTechnicians(selectedCity, techniciansLimit);
+        if (!active) return;
+        sbTechs = items;
+        if (items.length > 0 || fsTechs.length > 0) {
+          syncTechs(true);
+        } else {
+          setTechniciansLoading(false);
+          setLoadingMoreTechnicians(false);
+        }
+      } catch {
+        if (active) {
+          setTechniciansLoading(false);
+          setLoadingMoreTechnicians(false);
+        }
+      }
+    };
+
+    void loadSupabaseTechs();
+
+    const handleSync = (event: Event) => {
+      const scope = (event as CustomEvent<{ scope?: string }>).detail?.scope;
+      if (!scope || scope === 'technicians') {
+        void loadSupabaseTechs();
+      }
+    };
+    window.addEventListener(SUPABASE_SYNC_EVENT, handleSync);
+
+    const techChannel = supabase
+      .channel(`fj-technicians-${selectedCity}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'technicians' }, () => {
+        void loadSupabaseTechs();
+      })
+      .subscribe();
+
     const techniciansQuery = isAllCities
       ? query(collection(db, 'technicians'), limit(techniciansLimit))
       : query(
@@ -2385,18 +2543,12 @@ export default function App() {
           setServerReachable(true);
         }
         if (!snap.metadata.fromCache || items.length > 0 || !isAllCities) {
-          setRemoteTechnicians(items);
-          if (isAllCities && items.length > 0) {
-            try {
-              localStorage.setItem(CACHED_TECHNICIANS_KEY, JSON.stringify(items.slice(0, 24)));
-            } catch {
-              // ignore storage quota errors
-            }
-          }
+          fsTechs = items;
+          syncTechs(true);
+        } else {
+          setLoadingMoreTechnicians(false);
+          setTechniciansLoading(false);
         }
-        setHasMoreTechnicians(snap.docs.length >= techniciansLimit);
-        setLoadingMoreTechnicians(false);
-        setTechniciansLoading(false);
       },
       (err) => {
         setLoadingMoreTechnicians(false);
@@ -2410,12 +2562,56 @@ export default function App() {
     );
 
     return () => {
+      active = false;
+      window.removeEventListener(SUPABASE_SYNC_EVENT, handleSync);
+      void supabase.removeChannel(techChannel);
       unsubTechs();
     };
   }, [techniciansLimit, selectedCity]);
 
-  // Paginated public listener for boutique articles
+  // Paginated public listener for boutique articles (Supabase + legacy Firestore merge)
   useEffect(() => {
+    let active = true;
+    let fsProducts: BoutiqueProduct[] = [];
+    let sbProducts: BoutiqueProduct[] = [];
+
+    const syncProducts = () => {
+      if (!active) return;
+      setRemoteProducts(mergeItemsById(sbProducts, fsProducts));
+      setHasMoreProducts(
+        fsProducts.length >= boutiqueLimit || sbProducts.length >= boutiqueLimit
+      );
+      setLoadingMoreProducts(false);
+    };
+
+    const loadSupabaseProducts = async () => {
+      try {
+        const items = await fetchSupabaseBoutiqueItems(boutiqueLimit);
+        if (!active) return;
+        sbProducts = items;
+        syncProducts();
+      } catch {
+        if (active) setLoadingMoreProducts(false);
+      }
+    };
+
+    void loadSupabaseProducts();
+
+    const handleSync = (event: Event) => {
+      const scope = (event as CustomEvent<{ scope?: string }>).detail?.scope;
+      if (!scope || scope === 'boutique_items') {
+        void loadSupabaseProducts();
+      }
+    };
+    window.addEventListener(SUPABASE_SYNC_EVENT, handleSync);
+
+    const boutiqueChannel = supabase
+      .channel('fj-boutique-items')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'boutique_items' }, () => {
+        void loadSupabaseProducts();
+      })
+      .subscribe();
+
     const boutiqueQuery = query(
       collection(db, 'boutiqueItems'),
       orderBy('createdAt', 'desc'),
@@ -2424,32 +2620,29 @@ export default function App() {
     const unsubBoutique = onSnapshot(
       boutiqueQuery,
       (snap) => {
-        setRemoteProducts(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              ownerUid: String(data.ownerUid || ''),
-              ownerName: String(data.ownerName || ''),
-              ownerAvatarUrl: String(data.ownerAvatarUrl || ''),
-              whatsappPhone: String(data.whatsappPhone || ''),
-              shopId: String(data.shopId || ''),
-              shopName: String(data.shopName || ''),
-              shopLogoUrl: String(data.shopLogoUrl || ''),
-              title: String(data.title || ''),
-              category: String(data.category || ''),
-              brand: String(data.brand || ''),
-              priceFcfa: Number(data.priceFcfa || 0),
-              stockCity: String(data.stockCity || ''),
-              description: String(data.description || ''),
-              imageUrls: Array.isArray(data.imageUrls) ? data.imageUrls.map(String) : [],
-              specs: ['Vendeur vérifié FJ', 'Paiement à la livraison'],
-              accentColor: String(data.accentColor || '#2563EB'),
-            };
-          })
-        );
-        setHasMoreProducts(snap.docs.length >= boutiqueLimit);
-        setLoadingMoreProducts(false);
+        fsProducts = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ownerUid: String(data.ownerUid || ''),
+            ownerName: String(data.ownerName || ''),
+            ownerAvatarUrl: String(data.ownerAvatarUrl || ''),
+            whatsappPhone: String(data.whatsappPhone || ''),
+            shopId: String(data.shopId || ''),
+            shopName: String(data.shopName || ''),
+            shopLogoUrl: String(data.shopLogoUrl || ''),
+            title: String(data.title || ''),
+            category: String(data.category || ''),
+            brand: String(data.brand || ''),
+            priceFcfa: Number(data.priceFcfa || 0),
+            stockCity: String(data.stockCity || ''),
+            description: String(data.description || ''),
+            imageUrls: Array.isArray(data.imageUrls) ? data.imageUrls.map(String) : [],
+            specs: ['Vendeur vérifié FJ', 'Paiement à la livraison'],
+            accentColor: String(data.accentColor || '#2563EB'),
+          };
+        });
+        syncProducts();
       },
       (err) => {
         setLoadingMoreProducts(false);
@@ -2459,12 +2652,56 @@ export default function App() {
     );
 
     return () => {
+      active = false;
+      window.removeEventListener(SUPABASE_SYNC_EVENT, handleSync);
+      void supabase.removeChannel(boutiqueChannel);
       unsubBoutique();
     };
   }, [boutiqueLimit]);
 
-  // Paginated public listener for partner companies
+  // Paginated public listener for partner companies (Supabase + legacy Firestore merge)
   useEffect(() => {
+    let active = true;
+    let fsCompanies: CompanyListing[] = [];
+    let sbCompanies: CompanyListing[] = [];
+
+    const syncCompanies = () => {
+      if (!active) return;
+      setRemoteCompanies(mergeItemsById(sbCompanies, fsCompanies));
+      setHasMoreCompanies(
+        fsCompanies.length >= companiesLimit || sbCompanies.length >= companiesLimit
+      );
+      setLoadingMoreCompanies(false);
+    };
+
+    const loadSupabaseCompanies = async () => {
+      try {
+        const items = await fetchSupabaseCompanies(companiesLimit);
+        if (!active) return;
+        sbCompanies = items;
+        syncCompanies();
+      } catch {
+        if (active) setLoadingMoreCompanies(false);
+      }
+    };
+
+    void loadSupabaseCompanies();
+
+    const handleSync = (event: Event) => {
+      const scope = (event as CustomEvent<{ scope?: string }>).detail?.scope;
+      if (!scope || scope === 'companies') {
+        void loadSupabaseCompanies();
+      }
+    };
+    window.addEventListener(SUPABASE_SYNC_EVENT, handleSync);
+
+    const companiesChannel = supabase
+      .channel('fj-companies')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'companies' }, () => {
+        void loadSupabaseCompanies();
+      })
+      .subscribe();
+
     const companiesQuery = query(
       collection(db, 'companies'),
       orderBy('createdAt', 'desc'),
@@ -2473,33 +2710,30 @@ export default function App() {
     const unsubCompanies = onSnapshot(
       companiesQuery,
       (snap) => {
-        setRemoteCompanies(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              ownerUid: String(data.ownerUid || ''),
-              ownerName: String(data.ownerName || ''),
-              ownerAvatarUrl: String(data.ownerAvatarUrl || ''),
-              whatsappPhone: String(data.whatsappPhone || ''),
-              name: String(data.name || ''),
-              sector: String(data.sector || ''),
-              city: String(data.city || ''),
-              neighborhood: String(data.neighborhood || ''),
-              teamSize: String(data.teamSize || ''),
-              certifications: String(data.certifications || ''),
-              description: String(data.description || ''),
-              startingBudgetFcfa: Number(data.startingBudgetFcfa || 0),
-              mediaType: data.mediaType === 'photos' ? 'photos' : 'none',
-              mediaUrls:
-                data.mediaType === 'photos' && Array.isArray(data.mediaUrls)
-                  ? data.mediaUrls.map(String)
-                  : [],
-            };
-          })
-        );
-        setHasMoreCompanies(snap.docs.length >= companiesLimit);
-        setLoadingMoreCompanies(false);
+        fsCompanies = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ownerUid: String(data.ownerUid || ''),
+            ownerName: String(data.ownerName || ''),
+            ownerAvatarUrl: String(data.ownerAvatarUrl || ''),
+            whatsappPhone: String(data.whatsappPhone || ''),
+            name: String(data.name || ''),
+            sector: String(data.sector || ''),
+            city: String(data.city || ''),
+            neighborhood: String(data.neighborhood || ''),
+            teamSize: String(data.teamSize || ''),
+            certifications: String(data.certifications || ''),
+            description: String(data.description || ''),
+            startingBudgetFcfa: Number(data.startingBudgetFcfa || 0),
+            mediaType: data.mediaType === 'photos' ? 'photos' : 'none',
+            mediaUrls:
+              data.mediaType === 'photos' && Array.isArray(data.mediaUrls)
+                ? data.mediaUrls.map(String)
+                : [],
+          };
+        });
+        syncCompanies();
       },
       (err) => {
         setLoadingMoreCompanies(false);
@@ -2509,6 +2743,9 @@ export default function App() {
     );
 
     return () => {
+      active = false;
+      window.removeEventListener(SUPABASE_SYNC_EVENT, handleSync);
+      void supabase.removeChannel(companiesChannel);
       unsubCompanies();
     };
   }, [companiesLimit]);
@@ -2518,7 +2755,7 @@ export default function App() {
     void refreshSupabasePosts(videosLimit);
   }, [videosLimit, refreshSupabasePosts]);
 
-  // Private authenticated user listeners
+  // Private authenticated user listeners (Supabase + Realtime + sync events)
   useEffect(() => {
     if (!authReady || !currentUser) {
       setUserAccount(null);
@@ -2539,6 +2776,7 @@ export default function App() {
       return;
     }
 
+    let active = true;
     const uid = currentUser.uid;
     setUserAccount((prev) =>
       prev && prev.uid === uid
@@ -2555,342 +2793,59 @@ export default function App() {
           }
     );
 
-    if (firebaseAuth.currentUser?.uid !== uid) {
-      return;
-    }
-
-    const unsubUser = onSnapshot(
-      doc(db, 'users', uid),
-      (snap) => {
-        if (snap.exists()) {
-          const d = snap.data();
-          setUserAccount({
-            uid: String(d.uid || uid),
-            displayName: String(d.displayName || ''),
-            email: String(d.email || ''),
-            phone: String(d.phone || ''),
-            city: String(d.city || 'Bertoua'),
-            accountType: d.accountType === 'technician' ? 'technician' : 'client',
-            avatarUrl: String(d.avatarUrl || ''),
-          });
-        } else {
-          setUserAccount(null);
-          if (
-            !snap.metadata.fromCache &&
-            currentUser.emailVerified &&
-            bootstrappedUserDocUidRef.current !== uid &&
-            (typeof navigator === 'undefined' || navigator.onLine)
-          ) {
-            bootstrappedUserDocUidRef.current = uid;
-            const rawName = (
-              currentUser.displayName ||
-              currentUser.email?.split('@')[0] ||
-              'Membre FJ'
-            ).trim();
-            const safeName = rawName.length >= 2 ? rawName.slice(0, 80) : 'Membre FJ';
-            const rawEmail = (currentUser.email || 'user@fjcameroun.cm').trim();
-            const safeEmail = rawEmail.length >= 3 ? rawEmail.slice(0, 160) : 'user@fjcameroun.cm';
-            const safeAvatar = sanitizeMediaUrl(currentUser.photoURL || '').slice(0, 1000);
-            void setDoc(doc(db, 'users', uid), {
-              uid,
-              displayName: safeName,
-              email: safeEmail,
-              phone: '',
-              city: 'Bertoua',
-              accountType: 'client',
-              avatarUrl: safeAvatar,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            }).catch(() => {
-              bootstrappedUserDocUidRef.current = null;
-            });
-          }
-        }
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.GET, `users/${uid}`);
-      }
-    );
-
-    const unsubOwnTech = onSnapshot(
-      doc(db, 'technicians', uid),
-      (snap) => {
-        if (snap.exists()) {
-          setOwnTechnicianProfile(mapTechnicianDoc(snap.id, snap.data()));
-        } else {
-          setOwnTechnicianProfile(null);
-        }
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.GET, `technicians/${uid}`);
-      }
-    );
-
-    const unsubMyLikes = onSnapshot(
-      query(collection(db, 'videoLikes'), where('userUid', '==', uid), limit(300)),
-      (snap) => {
-        setMyVideoLikes(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              videoId: String(data.videoId || ''),
-              userUid: String(data.userUid || ''),
-              createdAt: data.createdAt,
-            };
-          })
-        );
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'videoLikes');
-      }
-    );
-
-    const unsubFollows = onSnapshot(
-      query(collection(db, 'follows'), where('followerUid', '==', uid), limit(300)),
-      (snap) => {
-        setFollows(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              followerUid: String(data.followerUid || ''),
-              targetTechId: String(data.targetTechId || ''),
-              targetName: String(data.targetName || ''),
-              followerName: String(data.followerName || ''),
-              followerAvatarUrl: String(data.followerAvatarUrl || ''),
-              targetAvatarUrl: String(data.targetAvatarUrl || ''),
-              createdAt: data.createdAt,
-            };
-          })
-        );
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'follows');
-      }
-    );
-
-    const unsubFollowers = onSnapshot(
-      query(collection(db, 'follows'), where('targetTechId', '==', uid), limit(150)),
-      (snap) => {
-        setFollowers(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              followerUid: String(data.followerUid || ''),
-              targetTechId: String(data.targetTechId || ''),
-              targetName: String(data.targetName || ''),
-              followerName: String(data.followerName || ''),
-              followerAvatarUrl: String(data.followerAvatarUrl || ''),
-              targetAvatarUrl: String(data.targetAvatarUrl || ''),
-              createdAt: data.createdAt,
-            };
-          })
-        );
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'follows');
-      }
-    );
-
-    const mapReq = (d: { id: string; data: () => Record<string, unknown> }): ServiceRequest => {
-      const data = d.data();
-      return {
-        id: d.id,
-        clientUid: String(data.clientUid || ''),
-        clientName: String(data.clientName || ''),
-        clientPhone: String(data.clientPhone || ''),
-        technicianUid: String(data.technicianUid || ''),
-        technicianName: String(data.technicianName || ''),
-        category: String(data.category || ''),
-        city: String(data.city || ''),
-        neighborhood: String(data.neighborhood || ''),
-        description: String(data.description || ''),
-        preferredDate: String(data.preferredDate || ''),
-        estimatedBudgetFcfa: Number(data.estimatedBudgetFcfa || 0),
-        status: (data.status as ServiceRequest['status']) || 'pending',
-        responseNote: data.responseNote ? String(data.responseNote) : undefined,
-        createdAt: data.createdAt,
-        updatedAt: data.updatedAt,
-      };
-    };
-
-    const unsubSent = onSnapshot(
-      query(collection(db, 'serviceRequests'), where('clientUid', '==', uid), limit(100)),
-      (snap) => {
-        setSentRequests(snap.docs.map(mapReq));
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'serviceRequests');
-      }
-    );
-
-    const unsubReceived = onSnapshot(
-      query(collection(db, 'serviceRequests'), where('technicianUid', '==', uid), limit(100)),
-      (snap) => {
-        setReceivedRequests(snap.docs.map(mapReq));
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'serviceRequests');
-      }
-    );
-
-    const unsubOrders = onSnapshot(
-      query(collection(db, 'orders'), where('buyerUid', '==', uid), limit(100)),
-      (snap) => {
-        setOrders(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              buyerUid: String(data.buyerUid || ''),
-              buyerName: String(data.buyerName || ''),
-              buyerPhone: String(data.buyerPhone || ''),
-              city: String(data.city || ''),
-              deliveryAddress: String(data.deliveryAddress || ''),
-              itemTitles: Array.isArray(data.itemTitles) ? data.itemTitles.map(String) : [],
-              totalFcfa: Number(data.totalFcfa || 0),
-              status: (data.status as BoutiqueOrder['status']) || 'pending',
-              createdAt: data.createdAt,
-              updatedAt: data.updatedAt,
-            };
-          })
-        );
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'orders');
-      }
-    );
-
-    const unsubQuotes = onSnapshot(
-      query(collection(db, 'quotes'), where('clientUid', '==', uid), limit(100)),
-      (snap) => {
-        setQuotes(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              clientUid: String(data.clientUid || ''),
-              clientName: String(data.clientName || ''),
-              clientPhone: String(data.clientPhone || ''),
-              companyId: String(data.companyId || ''),
-              companyName: String(data.companyName || ''),
-              city: String(data.city || ''),
-              projectType: String(data.projectType || ''),
-              details: String(data.details || ''),
-              status: (data.status as CompanyQuote['status']) || 'pending',
-              createdAt: data.createdAt,
-              updatedAt: data.updatedAt,
-            };
-          })
-        );
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'quotes');
-      }
-    );
-
-    const sentMsgMap = new Map<string, FjMessage>();
-    const recvMsgMap = new Map<string, FjMessage>();
-    const syncMessages = () => {
-      const combined = new Map<string, FjMessage>(sentMsgMap);
-      for (const [id, msg] of recvMsgMap) {
-        combined.set(id, msg);
-      }
-      const sorted = Array.from(combined.values()).sort((a, b) => {
-        const ta = (a.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
-        const tb = (b.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
-        return ta - tb;
-      });
-      setFjMessages(sorted);
-    };
-
-    const mapFjMsg = (d: { id: string; data: () => Record<string, unknown> }): FjMessage => {
-      const data = d.data();
-      return {
-        id: d.id,
-        senderUid: String(data.senderUid || ''),
-        senderName: String(data.senderName || ''),
-        senderAvatarUrl: String(data.senderAvatarUrl || ''),
-        recipientUid: String(data.recipientUid || ''),
-        recipientName: String(data.recipientName || ''),
-        contextTitle: String(data.contextTitle || ''),
-        text: String(data.text || ''),
-        createdAt: data.createdAt,
-      };
-    };
-
-    const unsubSentMsgs = onSnapshot(
-      query(collection(db, 'fjMessages'), where('senderUid', '==', uid), limit(150)),
-      (snap) => {
-        sentMsgMap.clear();
-        for (const docItem of snap.docs) {
-          sentMsgMap.set(docItem.id, mapFjMsg(docItem));
-        }
-        syncMessages();
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'fjMessages');
-      }
-    );
-
-    const unsubRecvMsgs = onSnapshot(
-      query(collection(db, 'fjMessages'), where('recipientUid', '==', uid), limit(150)),
-      (snap) => {
-        recvMsgMap.clear();
-        for (const docItem of snap.docs) {
-          recvMsgMap.set(docItem.id, mapFjMsg(docItem));
-        }
-        syncMessages();
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'fjMessages');
-      }
-    );
-
     let notificationsHydrated = false;
-    const unsubNotifications = onSnapshot(
-      query(collection(db, 'notifications'), where('recipientUid', '==', uid), limit(100)),
-      (snap) => {
-        const items: AppNotification[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            recipientUid: String(data.recipientUid || ''),
-            senderUid: String(data.senderUid || ''),
-            senderName: String(data.senderName || ''),
-            senderAvatarUrl: String(data.senderAvatarUrl || ''),
-            type: (data.type as AppNotification['type']) || 'message',
-            title: String(data.title || ''),
-            body: String(data.body || ''),
-            contextTitle: String(data.contextTitle || ''),
-            relatedId: String(data.relatedId || ''),
-            read: Boolean(data.read),
-            createdAt: data.createdAt,
-          };
-        });
-        items.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
-        setNotifications(items);
+    const seenNotificationIds = new Set<string>();
+
+    const refreshUserCollections = async () => {
+      try {
+        const [
+          profile,
+          ownTech,
+          myLikes,
+          followData,
+          reqData,
+          orderItems,
+          quoteItems,
+          messageItems,
+          notifItems,
+          favoriteItems,
+        ] = await Promise.all([
+          fetchMySupabaseProfile(uid),
+          fetchMySupabaseTechnician(uid),
+          fetchMySupabaseVideoLikes(uid),
+          fetchMySupabaseFollows(uid),
+          fetchMySupabaseServiceRequests(uid),
+          fetchMySupabaseOrders(uid),
+          fetchMySupabaseQuotes(uid),
+          fetchMySupabaseFjMessages(uid),
+          fetchMySupabaseNotifications(uid),
+          fetchMySupabaseFavorites(uid),
+        ]);
+
+        if (!active) return;
+
+        if (profile) {
+          setUserAccount(profile);
+        }
+        setOwnTechnicianProfile(ownTech);
+        setMyVideoLikes(myLikes);
+        setFollows(followData.follows);
+        setFollowers(followData.followers);
+        setSentRequests(reqData.sent);
+        setReceivedRequests(reqData.received);
+        setOrders(orderItems);
+        setQuotes(quoteItems);
+        setFjMessages(messageItems);
+
+        const sortedNotifs = [...notifItems].sort(
+          (a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt)
+        );
+        setNotifications(sortedNotifs);
 
         if (notificationsHydrated) {
-          const newlyAdded = snap
-            .docChanges()
-            .filter((change) => change.type === 'added')
-            .map((change) => items.find((item) => item.id === change.doc.id))
-            .filter((item): item is AppNotification => Boolean(item && !item.read));
-
+          const newlyAdded = sortedNotifs.filter(
+            (item) => !item.read && !seenNotificationIds.has(item.id)
+          );
           if (newlyAdded.length > 0) {
             const latest = newlyAdded[0];
             setLiveAlertNotification(latest);
@@ -2903,57 +2858,71 @@ export default function App() {
             }, 7000);
           }
         }
+        seenNotificationIds.clear();
+        for (const item of sortedNotifs) {
+          seenNotificationIds.add(item.id);
+        }
         notificationsHydrated = true;
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'notifications');
-      }
-    );
 
-    const unsubFavorites = onSnapshot(
-      query(collection(db, 'favorites'), where('userUid', '==', uid), limit(200)),
-      (snap) => {
-        setFavorites(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              userUid: String(data.userUid || ''),
-              technicianId: String(data.technicianId || ''),
-              technicianUid: String(data.technicianUid || ''),
-              technicianName: String(data.technicianName || ''),
-              specialty: String(data.specialty || ''),
-              city: String(data.city || ''),
-              neighborhood: String(data.neighborhood || ''),
-              hourlyRateFcfa: Number(data.hourlyRateFcfa || 0),
-              avatarUrl: String(data.avatarUrl || ''),
-              whatsappPhone: String(data.whatsappPhone || ''),
-              createdAt: data.createdAt,
-            };
-          })
-        );
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'favorites');
+        setFavorites(favoriteItems);
+      } catch (err) {
+        console.warn('Supabase user collections sync error:', err);
       }
-    );
+    };
+
+    void refreshUserCollections();
+
+    const handleSyncEvent = () => {
+      void refreshUserCollections();
+    };
+    window.addEventListener(SUPABASE_SYNC_EVENT, handleSyncEvent);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshUserCollections();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const userChannel = supabase
+      .channel(`fj-user-private-${uid}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
+        void refreshUserCollections();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'technicians' }, () => {
+        void refreshUserCollections();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'service_requests' }, () => {
+        void refreshUserCollections();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, () => {
+        void refreshUserCollections();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'fj_messages' }, () => {
+        void refreshUserCollections();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'follows' }, () => {
+        void refreshUserCollections();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'favorites' }, () => {
+        void refreshUserCollections();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
+        void refreshUserCollections();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'quotes' }, () => {
+        void refreshUserCollections();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'video_likes' }, () => {
+        void refreshUserCollections();
+      })
+      .subscribe();
 
     return () => {
-      unsubUser();
-      unsubOwnTech();
-      unsubMyLikes();
-      unsubFollows();
-      unsubFollowers();
-      unsubSent();
-      unsubReceived();
-      unsubOrders();
-      unsubQuotes();
-      unsubSentMsgs();
-      unsubRecvMsgs();
-      unsubNotifications();
-      unsubFavorites();
+      active = false;
+      window.removeEventListener(SUPABASE_SYNC_EVENT, handleSyncEvent);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      void supabase.removeChannel(userChannel);
       if (liveAlertTimerRef.current) {
         window.clearTimeout(liveAlertTimerRef.current);
       }
@@ -3197,24 +3166,26 @@ export default function App() {
     const followerAvatarUrl = (userAccount?.avatarUrl || currentUser.photoURL || '').slice(0, 1000);
 
     try {
-      if (existing) {
-        await deleteDoc(doc(db, 'follows', existing.id));
+      const outcome = await toggleSupabaseFollow({
+        followerUid: currentUser.uid,
+        targetTechId,
+        targetName: targetName.slice(0, 80),
+        followerName,
+        followerAvatarUrl,
+        targetAvatarUrl: resolvedTargetAvatar,
+        existingId: existing?.id,
+      });
+      if (outcome === 'removed') {
         showToast(`Désabonné de ${targetName}.`);
       } else {
-        await setDoc(doc(db, 'follows', followDocId), {
-          followerUid: currentUser.uid,
-          targetTechId,
-          targetName: targetName.slice(0, 80),
-          followerName,
-          followerAvatarUrl,
-          targetAvatarUrl: resolvedTargetAvatar,
-          createdAt: serverTimestamp(),
-        });
         showToast(`Vous suivez maintenant ${targetName}.`);
       }
     } catch (error) {
-      showToast('Impossible de mettre à jour votre abonnement pour le moment.');
-      handleFirestoreError(error, OperationType.WRITE, `follows/${followDocId}`);
+      showToast(
+        error instanceof Error
+          ? error.message
+          : 'Impossible de mettre à jour votre abonnement pour le moment.'
+      );
     }
   };
 
@@ -3232,28 +3203,22 @@ export default function App() {
       (f) => f.technicianUid === tech.uid || f.id === favDocId
     );
     try {
-      if (existing) {
-        await deleteDoc(doc(db, 'favorites', existing.id));
+      const outcome = await toggleSupabaseFavorite({
+        userUid: currentUser.uid,
+        tech,
+        existingId: existing?.id,
+      });
+      if (outcome === 'removed') {
         showToast(`${tech.name} retiré de vos favoris.`);
       } else {
-        await setDoc(doc(db, 'favorites', favDocId), {
-          userUid: currentUser.uid,
-          technicianId: tech.id,
-          technicianUid: tech.uid,
-          technicianName: tech.name.slice(0, 80),
-          specialty: tech.specialty.slice(0, 50),
-          city: tech.city.slice(0, 50),
-          neighborhood: (tech.neighborhood || '').slice(0, 80),
-          hourlyRateFcfa: Math.min(5000000, Math.max(0, Number(tech.hourlyRateFcfa) || 0)),
-          avatarUrl: (tech.avatarUrl || '').slice(0, 1000),
-          whatsappPhone: (tech.whatsappPhone || '').slice(0, 30),
-          createdAt: serverTimestamp(),
-        });
         showToast(`${tech.name} ajouté à vos favoris !`);
       }
     } catch (error) {
-      showToast('Impossible de mettre à jour vos favoris pour le moment.');
-      handleFirestoreError(error, OperationType.WRITE, `favorites/${favDocId}`);
+      showToast(
+        error instanceof Error
+          ? error.message
+          : 'Impossible de mettre à jour vos favoris pour le moment.'
+      );
     }
   };
 
@@ -3262,29 +3227,25 @@ export default function App() {
       await handleAuth();
       return;
     }
-    const likeDocId = `${videoId}_${currentUser.uid}`;
     const existing =
       myVideoLikes.find((l) => l.videoId === videoId && l.userUid === currentUser.uid) ||
       videoLikes.find((l) => l.videoId === videoId && l.userUid === currentUser.uid);
     try {
-      if (existing) {
-        await deleteDoc(doc(db, 'videoLikes', existing.id));
-      } else {
-        await setDoc(doc(db, 'videoLikes', likeDocId), {
-          videoId,
-          userUid: currentUser.uid,
-          createdAt: serverTimestamp(),
-        });
-      }
+      await toggleSupabaseVideoLike({
+        videoId,
+        userUid: currentUser.uid,
+        existingId: existing?.id,
+      });
     } catch (error) {
-      showToast("Impossible d'enregistrer votre J'aime.");
-      handleFirestoreError(error, OperationType.WRITE, `videoLikes/${likeDocId}`);
+      showToast(
+        error instanceof Error ? error.message : "Impossible d'enregistrer votre J'aime."
+      );
     }
   };
 
   const handleRecordVideoView = useCallback(
     async (videoId: string) => {
-      if (!currentUser) return;
+      if (!currentUser || !firebaseAuth.currentUser) return;
       if (!knownVideoIdsRef.current.has(videoId)) return;
       try {
         await updateDoc(doc(db, 'videos', videoId), {
@@ -3299,7 +3260,7 @@ export default function App() {
 
   const handleRecordVideoShare = useCallback(
     async (videoId: string) => {
-      if (!currentUser) return;
+      if (!currentUser || !firebaseAuth.currentUser) return;
       if (!knownVideoIdsRef.current.has(videoId)) return;
       try {
         await updateDoc(doc(db, 'videos', videoId), {
@@ -3320,10 +3281,13 @@ export default function App() {
   const markNotificationRead = useCallback(
     async (notificationId: string) => {
       if (!currentUser) return;
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === notificationId ? { ...n, read: true } : n))
+      );
       try {
-        await updateDoc(doc(db, 'notifications', notificationId), { read: true });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `notifications/${notificationId}`);
+        await markSupabaseNotificationRead(notificationId);
+      } catch (err) {
+        console.warn('Mark notification read error:', err);
       }
     },
     [currentUser]
@@ -3333,20 +3297,22 @@ export default function App() {
     if (!currentUser) return;
     const unread = notifications.filter((n) => !n.read);
     if (unread.length === 0) return;
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
     try {
-      await commitUpdatesInChunks(unread, 'notifications', { read: true });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, 'notifications');
+      await markAllSupabaseNotificationsRead(unread.map((n) => n.id));
+    } catch (err) {
+      console.warn('Mark all notifications read error:', err);
     }
   }, [currentUser, notifications]);
 
   const deleteNotification = useCallback(
     async (notificationId: string) => {
       if (!currentUser) return;
+      setNotifications((prev) => prev.filter((n) => n.id !== notificationId));
       try {
-        await deleteDoc(doc(db, 'notifications', notificationId));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.DELETE, `notifications/${notificationId}`);
+        await deleteSupabaseNotification(notificationId);
+      } catch (err) {
+        console.warn('Delete notification error:', err);
       }
     },
     [currentUser]
@@ -3372,7 +3338,7 @@ export default function App() {
         setActiveTab('compte');
       }
     },
-    [markNotificationRead]
+    [markNotificationRead, setActiveTab]
   );
 
   // Auto-mark unread direct message notifications as read when opening that conversation
@@ -3383,7 +3349,7 @@ export default function App() {
     );
     if (matchingUnread.length === 0) return;
 
-    void commitUpdatesInChunks(matchingUnread, 'notifications', { read: true }).catch(() => {});
+    void markAllSupabaseNotificationsRead(matchingUnread.map((n) => n.id)).catch(() => {});
   }, [currentUser, chatTarget, notifications]);
 
   // Silent push subscription sync when user is authenticated and permission is already granted

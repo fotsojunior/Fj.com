@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppUser as User } from '../lib/supabase';
-import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
   ChevronLeft,
   ChevronRight,
@@ -17,12 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import { trackAnalyticsEvent } from '../lib/consentAnalytics';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { fastDownloadMedia } from '../lib/mediaCompression';
-import { buildNotificationPayload, isValidFirestoreId } from '../lib/notifications';
+import { isValidFirestoreId } from '../lib/notifications';
 import { dispatchBackgroundPushNotification } from '../lib/pushNotifications';
 import { formatStoryRemainingTime, getStoryCreatedMillis } from '../lib/storyUtils';
 import { deleteSupabaseStatut } from '../lib/supabase';
+import { sendSupabaseFjMessage } from '../lib/supabaseDb';
 import { sanitizeMediaUrl } from '../lib/url';
 import { checkFormAntiSpam, HoneypotField } from '../lib/validation';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
@@ -320,10 +319,8 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
     setSendingReply(true);
     try {
-      const batch = writeBatch(db);
-      const msgRef = doc(collection(db, 'fjMessages'));
       const contextTitle = `Statut : ${activeStory.title}`.slice(0, 120);
-      batch.set(msgRef, {
+      const created = await sendSupabaseFjMessage({
         senderUid: currentUser.uid,
         senderName,
         senderAvatarUrl,
@@ -331,31 +328,9 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
         recipientName: activeStory.authorName.slice(0, 80),
         contextTitle,
         text: clean.slice(0, 800),
-        createdAt: serverTimestamp(),
+        notificationTitle: `Réponse à votre statut de ${senderName}`,
       });
 
-      if (
-        activeStory.authorUid !== currentUser.uid &&
-        isValidFirestoreId(activeStory.authorUid)
-      ) {
-        const notifRef = doc(collection(db, 'notifications'));
-        batch.set(
-          notifRef,
-          buildNotificationPayload({
-            recipientUid: activeStory.authorUid,
-            senderUid: currentUser.uid,
-            senderName,
-            senderAvatarUrl,
-            type: 'message',
-            title: `Réponse à votre statut de ${senderName}`,
-            body: clean,
-            contextTitle,
-            relatedId: msgRef.id,
-          })
-        );
-      }
-
-      await batch.commit();
       if (
         activeStory.authorUid !== currentUser.uid &&
         isValidFirestoreId(activeStory.authorUid)
@@ -365,7 +340,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
           type: 'message',
           title: `Réponse à votre statut de ${senderName}`,
           body: clean.slice(0, 220),
-          relatedId: msgRef.id,
+          relatedId: created.id,
           senderName,
           url: `/?tab=compte&subtab=requests&chatUid=${encodeURIComponent(currentUser.uid)}&chatName=${encodeURIComponent(senderName)}`,
         });
@@ -374,8 +349,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       setIsInputFocused(false);
       onNotify(`Réponse envoyée à ${activeStory.authorName} !`);
     } catch (error) {
-      onNotify("Impossible d'envoyer la réponse.");
-      handleFirestoreError(error, OperationType.CREATE, 'fjMessages');
+      onNotify(error instanceof Error ? error.message : "Impossible d'envoyer la réponse.");
     } finally {
       setSendingReply(false);
     }
