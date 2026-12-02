@@ -347,22 +347,48 @@ export async function signOutUser(): Promise<void> {
 
 export async function upsertUserProfile(user: SupabaseUser): Promise<void> {
   const meta = (user.user_metadata || {}) as Record<string, unknown>;
-  const fullName =
+  const oauthName =
     (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
     (typeof meta.name === 'string' && meta.name.trim()) ||
-    user.email ||
+    user.email?.split('@')[0] ||
     'Membre FJ';
-  const avatarUrl =
+  const oauthAvatar =
     (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
     (typeof meta.picture === 'string' && meta.picture.trim()) ||
     '';
+
+  const { data: existing } = await supabase
+    .from('profiles')
+    .select('id, full_name, avatar_url, email')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (existing) {
+    const patch: Record<string, string> = {};
+    if (!String(existing.full_name || '').trim() && oauthName) {
+      patch.full_name = oauthName;
+    }
+    if (!String(existing.avatar_url || '').trim() && oauthAvatar) {
+      patch.avatar_url = oauthAvatar;
+    }
+    if (user.email && existing.email !== user.email) {
+      patch.email = user.email;
+    }
+    if (Object.keys(patch).length > 0) {
+      const { error } = await supabase.from('profiles').update(patch).eq('id', user.id);
+      if (error) {
+        console.warn('Supabase profiles sync update error:', error.message);
+      }
+    }
+    return;
+  }
 
   const { error } = await supabase.from('profiles').upsert(
     {
       id: user.id,
       email: user.email || '',
-      full_name: fullName,
-      avatar_url: avatarUrl,
+      full_name: oauthName,
+      avatar_url: oauthAvatar,
     },
     { onConflict: 'id' }
   );
