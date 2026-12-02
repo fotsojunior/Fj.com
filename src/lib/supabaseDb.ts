@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { sanitizeMediaUrl } from './url';
 import type {
   AppNotification,
   BoutiqueOrder,
@@ -73,19 +74,21 @@ function mapProfileRowToUserAccount(row: Record<string, unknown>): UserAccount {
     city: String(row.city || 'Bertoua'),
     accountType:
       row.account_type === 'technician' || row.role === 'technician' ? 'technician' : 'client',
-    avatarUrl: String(row.avatar_url || ''),
+    avatarUrl: sanitizeMediaUrl(String(row.avatar_url || '')),
     createdAt: row.created_at,
     updatedAt: row.updated_at || row.created_at,
   };
 }
 
 function mapTechnicianRow(row: Record<string, unknown>): TechnicianProfile {
-  const mediaUrls = Array.isArray(row.media_urls) ? row.media_urls.map(String) : [];
+  const mediaUrls = Array.isArray(row.media_urls)
+    ? row.media_urls.map((u) => sanitizeMediaUrl(String(u))).filter(Boolean)
+    : [];
   return {
     id: String(row.id || row.uid || ''),
     uid: String(row.uid || row.id || ''),
     name: String(row.name || ''),
-    avatarUrl: String(row.avatar_url || ''),
+    avatarUrl: sanitizeMediaUrl(String(row.avatar_url || '')),
     whatsappPhone: String(row.whatsapp_phone || ''),
     specialty: String(row.specialty || ''),
     city: String(row.city || ''),
@@ -129,7 +132,7 @@ function mapNotificationRow(row: Record<string, unknown>): AppNotification {
     recipientUid: String(row.recipient_uid || ''),
     senderUid: String(row.sender_uid || ''),
     senderName: String(row.sender_name || ''),
-    senderAvatarUrl: String(row.sender_avatar_url || ''),
+    senderAvatarUrl: sanitizeMediaUrl(String(row.sender_avatar_url || '')),
     type: (row.type as NotificationType) || 'message',
     title: String(row.title || ''),
     body: String(row.body || ''),
@@ -145,7 +148,7 @@ function mapFjMessageRow(row: Record<string, unknown>): FjMessage {
     id: String(row.id || ''),
     senderUid: String(row.sender_uid || ''),
     senderName: String(row.sender_name || ''),
-    senderAvatarUrl: String(row.sender_avatar_url || ''),
+    senderAvatarUrl: sanitizeMediaUrl(String(row.sender_avatar_url || '')),
     recipientUid: String(row.recipient_uid || ''),
     recipientName: String(row.recipient_name || ''),
     contextTitle: String(row.context_title || ''),
@@ -161,8 +164,8 @@ function mapFollowRow(row: Record<string, unknown>): FollowItem {
     targetTechId: String(row.target_tech_id || ''),
     targetName: String(row.target_name || ''),
     followerName: String(row.follower_name || ''),
-    followerAvatarUrl: String(row.follower_avatar_url || ''),
-    targetAvatarUrl: String(row.target_avatar_url || ''),
+    followerAvatarUrl: sanitizeMediaUrl(String(row.follower_avatar_url || '')),
+    targetAvatarUrl: sanitizeMediaUrl(String(row.target_avatar_url || '')),
     createdAt: row.created_at,
   };
 }
@@ -178,7 +181,7 @@ function mapFavoriteRow(row: Record<string, unknown>): FavoriteItem {
     city: String(row.city || ''),
     neighborhood: String(row.neighborhood || ''),
     hourlyRateFcfa: Number(row.hourly_rate_fcfa || 0),
-    avatarUrl: String(row.avatar_url || ''),
+    avatarUrl: sanitizeMediaUrl(String(row.avatar_url || '')),
     whatsappPhone: String(row.whatsapp_phone || ''),
     createdAt: row.created_at,
   };
@@ -201,13 +204,13 @@ function mapShopRow(row: Record<string, unknown>): ShopStorefront {
     id: String(row.id || ''),
     ownerUid: String(row.owner_uid || ''),
     ownerName: String(row.owner_name || ''),
-    ownerAvatarUrl: String(row.owner_avatar_url || ''),
+    ownerAvatarUrl: sanitizeMediaUrl(String(row.owner_avatar_url || '')),
     whatsappPhone: String(row.whatsapp_phone || ''),
     name: String(row.name || ''),
     city: String(row.city || ''),
     category: String(row.category || ''),
     description: String(row.description || ''),
-    logoUrl: String(row.logo_url || ''),
+    logoUrl: sanitizeMediaUrl(String(row.logo_url || '')),
     accentColor: String(row.accent_color || '#2563EB'),
     createdAt: row.created_at,
     updatedAt: row.updated_at || row.created_at,
@@ -219,18 +222,20 @@ function mapBoutiqueItemRow(row: Record<string, unknown>): BoutiqueProduct {
     id: String(row.id || ''),
     ownerUid: String(row.owner_uid || ''),
     ownerName: String(row.owner_name || ''),
-    ownerAvatarUrl: String(row.owner_avatar_url || ''),
+    ownerAvatarUrl: sanitizeMediaUrl(String(row.owner_avatar_url || '')),
     whatsappPhone: String(row.whatsapp_phone || ''),
     shopId: String(row.shop_id || ''),
     shopName: String(row.shop_name || ''),
-    shopLogoUrl: String(row.shop_logo_url || ''),
+    shopLogoUrl: sanitizeMediaUrl(String(row.shop_logo_url || '')),
     title: String(row.title || ''),
     category: String(row.category || ''),
     brand: String(row.brand || ''),
     priceFcfa: Number(row.price_fcfa || 0),
     stockCity: String(row.stock_city || ''),
     description: String(row.description || ''),
-    imageUrls: Array.isArray(row.image_urls) ? row.image_urls.map(String) : [],
+    imageUrls: Array.isArray(row.image_urls)
+      ? row.image_urls.map((u) => sanitizeMediaUrl(String(u))).filter(Boolean)
+      : [],
     specs: ['Vendeur vérifié FJ', 'Paiement à la livraison'],
     accentColor: String(row.accent_color || '#2563EB'),
   };
@@ -253,12 +258,14 @@ function mapOrderRow(row: Record<string, unknown>): BoutiqueOrder {
 }
 
 function mapCompanyRow(row: Record<string, unknown>): CompanyListing {
-  const mediaUrls = Array.isArray(row.media_urls) ? row.media_urls.map(String) : [];
+  const mediaUrls = Array.isArray(row.media_urls)
+    ? row.media_urls.map((u) => sanitizeMediaUrl(String(u))).filter(Boolean)
+    : [];
   return {
     id: String(row.id || ''),
     ownerUid: String(row.owner_uid || ''),
     ownerName: String(row.owner_name || ''),
-    ownerAvatarUrl: String(row.owner_avatar_url || ''),
+    ownerAvatarUrl: sanitizeMediaUrl(String(row.owner_avatar_url || '')),
     whatsappPhone: String(row.whatsapp_phone || ''),
     name: String(row.name || ''),
     sector: String(row.sector || ''),
@@ -305,7 +312,7 @@ function mapVideoCommentRow(row: Record<string, unknown>): VideoComment {
     videoId: String(row.video_id || ''),
     authorUid: String(row.author_uid || ''),
     authorName: String(row.author_name || ''),
-    authorAvatarUrl: String(row.author_avatar_url || ''),
+    authorAvatarUrl: sanitizeMediaUrl(String(row.author_avatar_url || '')),
     text: String(row.text || ''),
     createdAt: row.created_at,
   };

@@ -164,7 +164,8 @@ export async function compressImageFile(
   const maxDimension = options.maxDimension ?? 1080;
   const quality = options.quality ?? 0.78;
 
-  if (!file.type.startsWith('image/')) {
+  const normalizedType = file.type.split(';')[0].trim().toLowerCase();
+  if (!normalizedType.startsWith('image/') || normalizedType === 'image/svg+xml') {
     throw new Error('Veuillez sélectionner un fichier image valide (JPG, PNG, WebP).');
   }
 

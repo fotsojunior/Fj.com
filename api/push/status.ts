@@ -1,25 +1,31 @@
 import {
   authenticateSupabaseRequest,
   listUserPushSubscriptions,
+  sendJson,
   type ServerlessRequest,
   type ServerlessResponse,
-} from '../_lib/pushUtils';
+} from '../_lib/pushUtils.js';
 
 export default async function handler(
   req: ServerlessRequest,
   res: ServerlessResponse
 ): Promise<void> {
-  if (req.method !== 'GET') {
-    res.status(405).json({ error: 'Méthode non autorisée.' });
-    return;
-  }
+  try {
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { error: 'Méthode non autorisée.' });
+      return;
+    }
 
-  const auth = await authenticateSupabaseRequest(req);
-  if (!auth) {
-    res.status(401).json({ error: 'Session invalide ou expirée.' });
-    return;
-  }
+    const auth = await authenticateSupabaseRequest(req);
+    if (!auth) {
+      sendJson(res, 401, { error: 'Session invalide ou expirée.' });
+      return;
+    }
 
-  const subs = await listUserPushSubscriptions(auth.uid, auth.token);
-  res.status(200).json({ subscribed: subs.length > 0, deviceCount: subs.length });
+    const subs = await listUserPushSubscriptions(auth.uid, auth.token);
+    sendJson(res, 200, { subscribed: subs.length > 0, deviceCount: subs.length });
+  } catch (err) {
+    console.error('push status error:', err);
+    sendJson(res, 500, { error: 'Erreur serveur push.' });
+  }
 }

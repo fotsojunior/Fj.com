@@ -3,14 +3,22 @@ function isLocalhostHost(hostname: string): boolean {
   return lower === 'localhost' || lower === '127.0.0.1' || lower === '[::1]';
 }
 
+function hasControlOrBackslash(value: string): boolean {
+  return value.includes('\\') || /[\u0000-\u001F\u007F]/.test(value);
+}
+
 /**
- * Upgrades external http:// URLs to https:// (except local dev loopback) and blocks unsafe schemes.
+ * Upgrades external http:// URLs to https:// (except local dev loopback) and blocks
+ * protocol-relative redirects (//...) and unsafe schemes.
  */
 export function enforceHttpsUrl(rawUrl?: string | null): string {
   if (typeof rawUrl !== 'string') return '';
   const trimmed = rawUrl.trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('/')) return trimmed;
+  if (!trimmed || hasControlOrBackslash(trimmed)) return '';
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) return '';
+    return trimmed;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:') return parsed.toString();
@@ -27,13 +35,16 @@ export function enforceHttpsUrl(rawUrl?: string | null): string {
 
 /**
  * Validates that a media or avatar URL uses an allowed, safe scheme
- * (https:// or blob:), automatically upgrading external http:// to https://
- * to prevent mixed-content loads, and rejects javascript:, data:, vbscript:, etc.
+ * (https:// or blob:), blocks legacy /api/media/ paths, and rejects
+ * javascript:, data:, vbscript:, and protocol-relative URLs.
  */
 export function sanitizeMediaUrl(rawUrl?: string | null): string {
   if (typeof rawUrl !== 'string') return '';
   const trimmed = rawUrl.trim();
-  if (!trimmed) return '';
+  if (!trimmed || hasControlOrBackslash(trimmed)) return '';
+  if (trimmed.startsWith('/api/') || trimmed === '/api' || trimmed.includes('/api/media/')) {
+    return '';
+  }
   if (trimmed.startsWith('blob:')) return trimmed;
   return enforceHttpsUrl(trimmed);
 }

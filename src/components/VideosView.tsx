@@ -2061,11 +2061,19 @@ export const VideosView: React.FC<VideosViewProps> = ({
                 const latestStory = group.stories[group.stories.length - 1];
                 const hasUnseen = group.stories.some((s) => !seenStoryIds.has(s.id));
                 const isMine = Boolean(currentUser && group.authorUid === currentUser.uid);
-                const previewImg = sanitizeMediaUrl(
-                  latestStory?.thumbnailUrl ||
-                    (latestStory?.mediaType === 'image' ? latestStory.mediaUrl : '') ||
-                    group.authorAvatarUrl
-                );
+                const hasVisualMedia =
+                  latestStory?.mediaType !== 'text' &&
+                  Boolean(latestStory?.thumbnailUrl || latestStory?.mediaUrl);
+                const previewImg = hasVisualMedia
+                  ? sanitizeMediaUrl(
+                      latestStory?.thumbnailUrl ||
+                        (latestStory?.mediaType === 'image' ? latestStory.mediaUrl : '')
+                    )
+                  : '';
+                const textCardPreview =
+                  (latestStory?.caption || '').trim() ||
+                  (latestStory?.title || '').trim() ||
+                  'Statut 24 h';
                 const bgAccent = latestStory?.accentColor || '#2563EB';
                 return (
                   <button
@@ -2086,11 +2094,13 @@ export const VideosView: React.FC<VideosViewProps> = ({
                         className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
                     ) : (
-                      <div className="absolute inset-x-2 top-12 text-[11px] font-semibold text-white/90 line-clamp-3 leading-snug">
-                        {latestStory?.title || latestStory?.caption}
+                      <div className="absolute inset-x-2.5 top-12 bottom-9 flex items-center justify-center text-center">
+                        <p className="text-[11px] font-bold text-white leading-snug line-clamp-5 break-words">
+                          {textCardPreview}
+                        </p>
                       </div>
                     )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-black/25 pointer-events-none" />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-black/25 pointer-events-none" />
 
                     <div
                       className={`absolute top-2.5 left-2.5 rounded-full p-0.5 ${

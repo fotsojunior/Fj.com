@@ -1,131 +1,124 @@
 # Security Summary
 
-**Reviewed Files**: 30
-**Issues Resolved**: 14
+**Reviewed Files**: 26
+**Issues Resolved**: 10
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
 |---|---|---|---|---|---|---|
-| Media URL URI Validation | `firestore.rules` | 40 | Avatar, logo, thumbnail, and portfolio URLs only checked string length, allowing unsafe schemes such as `javascript:` or `data:`. | High | Fixed | Added `isSafeMediaUrl(url)` allowing only `''`, `/api/media/<id>.(webp\|jpg\|png\|webm\|mp4)`, or `https://` across all media fields and array items. |
-| Unsafe Client URL Rendering | `src/lib/url.ts` | 7 | Components passed stored media URLs directly into `src` and `href` attributes without protocol validation. | High | Fixed | Added `sanitizeMediaUrl`, `enforceHttpsUrl`, and `buildMediaDownloadHref` and applied them across `App.tsx`, `BoutiqueView.tsx`, `VideosView.tsx`, `EntreprisesView.tsx`, `AccountView.tsx`, `Modals.tsx`, `StoryViewerModal.tsx`, `PhotoLightboxModal.tsx`, and `StoryAvatarVisual.tsx`. |
-| Unbounded Follow & Like Document IDs | `firestore.rules` | 595 | `follows` and `videoLikes` creation allowed arbitrary document IDs and self-follows, letting a single account create duplicate documents to inflate follower or like counts. | Medium | Fixed | Enforced deterministic composite IDs (`followerUid + '_' + targetTechId` and `videoId + '_' + userUid`), blocked self-follows, and verified parent video existence on likes and comments. |
-| Orphaned Shop Items & Video Counter Tampering | `firestore.rules` | 711 | `boutiqueItems` creation did not verify ownership of the target shop, and `videos` creation accepted arbitrary initial `viewsCount`/`sharesCount` values while updates used redundant `.get()` calls. | Medium | Fixed | Verified parent shop ownership via `exists` and `get`, forced initial `viewsCount`/`sharesCount` to `0`, and used membership checks (`'viewsCount' in existing()`) on counter increments. |
-| Self-Targeted Requests, Reviews & Messages | `firestore.rules` | 542 | Users could submit service requests, reviews, or direct FJ messages targeting their own UID, or review nonexistent technician documents. | Medium | Fixed | Added `technicianUid != request.auth.uid`, `authorUid != technicianId` with technician existence check, and `recipientUid != request.auth.uid` in rules plus UI self-action guards. |
-| File Content Spoofing on Upload | `server.ts` | 120 | Small-media direct uploads and non-transcoded chunk uploads trusted client-supplied `Content-Type` headers without checking file signatures. | High | Fixed | Added `hasValidMagicBytes` signature verification for WebP, JPEG, PNG, WebM, and MP4 on `/api/media/upload` and the `/api/media/upload/complete` fallback path. |
-| Unbounded Upload & Transcode Concurrency | `server.ts` | 649 | In-memory upload sessions and background `ffmpeg` jobs had no per-user or global caps, allowing concurrent request floods to exhaust disk or CPU. | Medium | Fixed | Added `MAX_SESSIONS_PER_USER` (6), `MAX_TOTAL_SESSIONS` (60), `MAX_ACTIVE_JOBS_PER_USER` (6), finished-job TTL cleanup, and a periodic stale-file sweep interval. |
-| Unhandled Async Route Rejections & Range Parsing | `server.ts` | 112 | Async Express 4 route handlers lacked rejection forwarding, stream errors were unhandled, and HTTP `Range` headers accepted malformed values or defaulted `/api/*` misses to HTML. | Medium | Fixed | Wrapped async handlers with `asyncHandler`, hardened `Range` regex parsing and stream cleanup, added `/api` 404 JSON fallback, and added a global JSON error handler. |
-| Message Deletion Sync & Timer/ObjectURL Leaks | `src/App.tsx` | 675 | `fjMessages` merged snapshots monotonically so deleted messages remained in UI state, and `showToast` and media previews leaked timers/ObjectURLs on replacement or unmount. | Low | Fixed | Separated `sentMsgMap` and `recvMsgMap` cleared per snapshot, managed toast timers with `toastTimerRef`, and revoked ObjectURLs on unmount in all upload modals. |
-| Missing HTTP->HTTPS Redirect & Security Headers | `server.ts` | 739 | Express served responses without `HSTS`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, or production `HTTP -> HTTPS` redirect, and allowed external `http://` image URLs without upgrading. | Medium | Fixed | Added production `301` HTTPS redirect via `X-Forwarded-Proto`, `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, and `enforceHttpsUrl()` on remote media URLs. |
-| Unthrottled API Endpoints & Form Spam | `server.ts`, `src/lib/validation.ts` | 766 | Public and write forms had no anti-bot honeypot or cooldown, and `/api/*` endpoints lacked a sliding-window IP/path rate limiter. | Medium | Fixed | Added Express `/api` sliding-window rate limiter (`90 req / 60s` with `Retry-After`) plus `<HoneypotField />` and `checkFormAntiSpam()` cooldowns on all forms (booking, stories, reviews, chat, boutique, companies, videos, profile). |
-| Missing Legal Disclosures & Consent-Gated Analytics | `src/components/LegalPages.tsx`, `src/lib/consentAnalytics.ts` | 1 | No `/confidentialite` or `/conditions-generales` pages existed, and user actions lacked a consent-checked audience measurement flow. | Medium | Fixed | Created `/confidentialite` & `/conditions-generales`, added non-intrusive `<CookieConsentBanner />`, and gated `POST /api/analytics/event` (zero PII, aggregate counts only) on explicit `'accepted'` consent. |
-| Client-Side Form Validation Gaps | `src/lib/validation.ts` | 1 | Cameroon phone numbers, FCFA amounts, and text bounds relied only on basic HTML defaults or silent trimming. | Low | Fixed | Added `validateCameroonPhone`, `validateTextRange`, and `validatePositiveFcfa` with accessible inline `role="alert"` French error messages across all forms. |
-| Transitive Dependency Advisory (`@grpc/grpc-js`) | `package.json` | 17 | `firebase@13.4.0` depends transitively on `@grpc/grpc-js@1.9.16`, which carries two moderate/low advisories in package audits while already on the latest `firebase` release. | Low | Needs Follow-Up | Browser runtime uses Web/REST Firestore transport and `server.ts` uses `fetch` against Identity Toolkit REST rather than Node gRPC; monitor upcoming `firebase` minor updates. |
+| Weak Admin & Role Controls in Database RLS | `supabase_schema.sql` | 11 | Several Supabase policies relied on unhardened checks or lacked `WITH CHECK`, triggers, and role restrictions on `profiles`, `technicians`, `service_requests`, `notifications`, `orders`, `reviews`, and `boutique_items`. | High | Fixed | Added `public.is_fj_admin()` checking confirmed email on `auth.users`, restricted `profiles` to own/admin with `role` and `account_type` locked to `client` or `technician`, added `BEFORE UPDATE` immutability triggers (`guard_technicians_update`, `guard_service_requests_update`, `guard_notifications_update`, `guard_orders_update`), blocked self-reviews, and enforced shop ownership on product inserts. |
+| Public Profile PII Exposure | `supabase_schema.sql`, `src/lib/supabase.ts` | 82 | Public feed author lookups queried `profiles` directly, risking exposure of `email` and `phone` fields across users. | High | Fixed | Created `public.public_profiles` view (`supabase_schema.sql:82`) exposing only `(id, full_name, avatar_url, city, account_type)` and updated `fetchProfilesMapByIds` (`src/lib/supabase.ts:663`) to query `public_profiles` exclusively. |
+| Unauthenticated / Arbitrary Web Push SSRF & Spoofing | `api/_lib/pushUtils.ts`, `api/push/notify.ts`, `server.ts` | 211 | Push subscription endpoints allowed arbitrary `https://` hosts and `/api/push/notify` accepted client-supplied `senderName` and notification paths without rate caps or relationship verification. | High | Fixed | Restricted `isSafePushEndpoint` (`api/_lib/pushUtils.ts:211`, `server.ts:225`) to trusted Web Push provider domains while blocking private/loopback IPs, added `verifyPushNotificationContext` and per-UID rate limits (`api/push/notify.ts:91`, `server.ts:575`), and stripped control characters plus `/api/` notification paths. |
+| Missing Same-Origin & Response Hardening Headers | `vercel.json`, `server.ts` | 1 | Production static/API responses lacked `HSTS`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Cache-Control: no-store`, and same-origin `Origin` checks on mutating `/api/*` calls. | Medium | Fixed | Added full security header sets in `vercel.json:1` and `Cache-Control: no-store` plus same-origin `Origin` vs `Host` enforcement on mutating `/api/*` requests (`server.ts:434`). |
+| Unsafe OAuth Popup DOM Write & Unvalidated Redirect | `src/lib/supabase.ts` | 171 | Embedded iframe Google OAuth wrote popup loading markup via `document.write()` and opened `data.url` without verifying the HTTPS origin against the Supabase project host. | High | Fixed | Replaced `document.write()` with safe DOM `textContent` node creation (`src/lib/supabase.ts:171`) and validated that `data.url` uses `https:` and matches `new URL(SUPABASE_URL).origin` (`src/lib/supabase.ts:201`). |
+| Protocol-Relative Open Redirect & Legacy Media Path Rendering | `src/lib/url.ts`, `public/sw.js` | 14 | `enforceHttpsUrl` and notification handlers allowed protocol-relative `//evil.com` paths, backslashes, control characters, and legacy `/api/media/` URLs. | Medium | Fixed | Blocked `//`, `\`, control characters, and `/api/` paths in `enforceHttpsUrl`/`sanitizeMediaUrl` (`src/lib/url.ts:14`) and `public/sw.js`, and upgraded the Service Worker cache shell to `fj-cameroun-shell-v5` (`public/sw.js:2`). |
+| Active SVG Upload & Unbounded Storage Rules | `src/lib/mediaCompression.ts`, `src/lib/supabase.ts`, `supabase_schema.sql` | 160 | Client image helpers could pass `image/svg+xml` or unvalidated MIME types, and `storage.objects` / `posts` / `statuts` policies needed strict bucket MIME and folder ownership enforcement. | High | Fixed | Rejected SVG uploads in `compressImageFile` (`src/lib/mediaCompression.ts:160`), enforced `ALLOWED_UPLOAD_MIME_TYPES` and 25 MB bounds in `uploadBlobToFjTechMedia` (`src/lib/supabase.ts:549`), and added bucket MIME/size/owner-path policies in `supabase_schema.sql`. |
+| Legacy Pre-Supabase Publications & Firestore Coupling | `src/App.tsx`, `src/components/AdminDashboardView.tsx`, `src/lib/notifications.ts`, `src/lib/backgroundPublishDb.ts`, `src/lib/usageTracker.ts`, `server.ts` | 1 | Old Firestore listeners, `fj_cached_technicians_v1` cache entries, and server token fallbacks mixed pre-Supabase publications and legacy Firebase config with live Supabase data. | Medium | Fixed | Removed all `firebase`/`firestore` imports and listeners across client views, helpers, and `server.ts`, replaced usage heartbeats with Supabase `profiles.updated_at`, purged legacy `fj_cached_technicians_v1`, and bumped cache keys to `v2` / `v5`. |
+| Transitive Dev/Unused Dependency Advisories (`cross-spawn`, `@grpc/grpc-js`, `websocket-driver`) | `package.json` | 1 | `bun audit` flagged transitive advisories in `eslint > cross-spawn` (Windows build tool) and unused `firebase` sub-packages (`@grpc/grpc-js`, `websocket-driver`). | Low | Needs Follow-Up | Runtime client and `server.ts` no longer import or execute `firebase` anywhere; `cross-spawn` is strictly a dev lint dependency (`eslint`). Remove `firebase` from dependencies in a maintenance cleanup when desired. |
+| Missing Database Schema Execution on Live Supabase Project | `supabase_schema.sql` | 1 | Updated `public.public_profiles`, `public.is_fj_admin()`, immutability triggers, and bucket policies live in `supabase_schema.sql` and must be applied in Supabase SQL Editor. | Medium | Needs Follow-Up | Run the updated `supabase_schema.sql` script in the Supabase SQL Editor so all database-side RLS policies, triggers, and views take effect immediately. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
 |---|---|---|
-| Media Endpoint Authentication | `server.ts` | Upload routes (`POST /api/media/upload`, `/init`, `/chunk`, `/complete`, and `GET /status/:jobId`) enforce Firebase ID token verification via `requireFirebaseAuth` and verify session/job ownership (`uid === req.authUid`). |
-| Path Traversal Prevention | `server.ts` | Saved media filenames are generated server-side via `crypto.randomUUID()`, downloads enforce `/^[a-f0-9-]+\\.(webp\|jpg\|png\|webm\|mp4)$/`, and resolved paths are verified to stay inside `UPLOAD_DIR` / `TMP_UPLOAD_DIR`. |
-| WhatsApp Link Safety | `src/lib/whatsapp.ts` | `buildWhatsAppUrl` strips non-digit characters from phone numbers and URL-encodes message text before constructing `https://wa.me/...` links. |
-| Notification Integrity | `firestore.rules` | Notification creation requires `senderUid == request.auth.uid`, blocks self-notifications, enforces `read == false`, and verifies an underlying message or service request relationship via `isValidNotificationRelation`. |
-| Error Isolation | `src/components/ErrorBoundary.tsx` | Top-level React error boundary and server error middleware prevent raw stack traces or uncaught component failures from crashing the UI or leaking server internals. |
-| Secret Isolation | `.env.example`, `src/` | Verified zero server secrets (`SERVICE_ROLE_KEY`, private payment keys, or `GEMINI_API_KEY`) are exposed under `VITE_*` client env vars or bundled into `dist/`. |
-| Consent-Gated Analytics | `src/lib/consentAnalytics.ts`, `server.ts` | `trackAnalyticsEvent` drops events unless consent is `'accepted'`, and `POST /api/analytics/event` accepts only an explicit allowlist of event names with zero PII. |
+| API Keys & Secrets | `.env.example`, `src/lib/supabase.ts`, `api/_lib/pushUtils.ts` | Only the public Supabase publishable key and URL exist in client code; `SUPABASE_SERVICE_ROLE_KEY` and `VAPID_PRIVATE_KEY` stay strictly on the server (`process.env`). |
+| Authentication & Role Checks | `supabase_schema.sql`, `api/_lib/pushUtils.ts`, `server.ts` | Supabase JWT verification validates bearer tokens via `auth/v1/user`, admin actions require verified email (`fotsojunior756@gmail.com`) via `public.is_fj_admin()`, and all profile updates lock role fields. |
+| Input & URL Sanitization | `src/lib/url.ts`, `src/lib/whatsapp.ts`, `src/lib/validation.ts` | All rendered URLs pass `sanitizeMediaUrl` / `enforceHttpsUrl`, WhatsApp links strip non-digit phone characters, and forms enforce Cameroon phone/FCFA bounds plus anti-spam cooldowns and honeypots. |
+| Error Isolation | `src/components/ErrorBoundary.tsx`, `server.ts` | Top-level React ErrorBoundary and global Express JSON error middleware ensure runtime failures never leak stack traces or internal server details. |
 
 ## PoC Verification
 
-### Media URL URI Injection
+### Unprivileged Profile Role Escalation & Technician Verification Tampering
 #### Summary
 | Field | Value |
 |---|---|
-| Issue Type | Unsafe URL Scheme Rendering |
+| Issue Type | Broken Access Control & State-Machine Tampering |
 | Impact | High |
-| Affected File | `firestore.rules:40`, `src/lib/url.ts:7` |
-| Test Scenario | Attempt to store `javascript:alert(1)` or `data:text/html,<script>...</script>` in a technician `avatarUrl`, shop `logoUrl`, or product `imageUrls` array and render it in the directory. |
+| Affected File | `supabase_schema.sql:62`, `supabase_schema.sql:219` |
+| Test Scenario | An authenticated non-admin user submits a REST `PATCH` to `profiles` setting `role: "admin"` or `PATCH` to `technicians` setting `verified: true` and `rating: 5`. |
 
 #### How It Was Fixed
-Added strict allowlist validation in Firestore rules (`isSafeMediaUrl`) requiring either empty string, `/api/media/<hex>.(webp|jpg|png|webm|mp4)`, or `https://`, paired with `sanitizeMediaUrl` at every frontend image, video, lightbox, and download render site.
+Restricted `profiles` policies to allow only `'client'` or `'technician'` roles (`supabase_schema.sql:66`, `78`) and added `BEFORE UPDATE` trigger `guard_technicians_update()` (`supabase_schema.sql:219`) to revert protected columns (`verified`, `rating`, `review_count`, `uid`, `id`) unless `public.is_fj_admin()` returns true for a confirmed admin account.
 
 #### Step-by-Step Trace
 | Step | What Happens in the Code | Outcome |
 |---|---|---|
-| 1 | Client or script submits `avatarUrl: "javascript:alert(1)"` in a `technicians` or `shops` write | Enters Firestore write evaluation |
-| 2 | Rules invoke `isSafeMediaUrl(data.avatarUrl)` at `firestore.rules:40` | Write is **Denied** because scheme does not match `/api/media/...` or `https://` |
-| 3 | Even if legacy/external data contained a non-HTTP(S) URI, `sanitizeMediaUrl` at `src/lib/url.ts:7` runs before rendering `<img src>` or `<a href>` | Returns `""`, preventing navigation or media load |
+| 1 | Authenticated user sends `PATCH /rest/v1/profiles` with `{ role: "admin" }` | Enters `profiles_update_own` `WITH CHECK` at `supabase_schema.sql:76` |
+| 2 | Policy evaluates `coalesce(role, 'client') in ('client', 'technician')` | Evaluates to `false`; update is **Rejected** |
+| 3 | User sends `PATCH /rest/v1/technicians` with `{ verified: true }` | Fires `trg_guard_technicians_update` at `supabase_schema.sql:238` before write |
+| 4 | `public.is_fj_admin()` returns `false`, so trigger overwrites `new.verified := old.verified` | **Protected Field Unchanged** |
 
 #### Conclusion
-**Fix Verified** - Neither Firestore writes nor frontend media elements accept `javascript:`, `data:`, or `vbscript:` URIs.
+**Fix Verified** - Standard users cannot elevate themselves to admin roles or forge verified technician badges/ratings via direct Supabase REST calls.
 
 ---
 
-### Follow & Video Like Count Inflation and Orphaned Shop Products
+### Public Profile PII Enumeration
 #### Summary
 | Field | Value |
 |---|---|
-| Issue Type | Missing Uniqueness & Parent Ownership Checks |
-| Impact | Medium |
-| Affected File | `firestore.rules:595`, `firestore.rules:711`, `firestore.rules:757` |
-| Test Scenario | An authenticated user creates multiple `follows` documents with random IDs (`rand1`, `rand2`) for the same `targetTechId`, or creates a `boutiqueItems` document pointing to another merchant's `shopId`. |
-
-#### How It Was Fixed
-Bound `follows` document IDs to `request.auth.uid + '_' + targetTechId`, bound `videoLikes` document IDs to `videoId + '_' + request.auth.uid`, and added `exists` + `get` ownership verification on the parent shop when creating `boutiqueItems`.
-
-#### Step-by-Step Trace
-| Step | What Happens in the Code | Outcome |
-|---|---|---|
-| 1 | Authenticated user sends `setDoc(doc(db, 'follows', 'rand1'), { followerUid: uid, targetTechId: techUid, ... })` | Enters `match /follows/{followId}` create rule |
-| 2 | Rule at `firestore.rules:600` evaluates `followId == request.auth.uid + '_' + incoming().targetTechId` | Write is **Denied** for arbitrary IDs and duplicate writes |
-| 3 | Authenticated user attempts to create a `boutiqueItems` record referencing another owner's `shopId` | `firestore.rules:716` checks parent shop `ownerUid == request.auth.uid` and **Denies** creation |
-
-#### Conclusion
-**Fix Verified** - Users can only hold one follow/like record per target and can only publish products inside shops they own.
-
----
-
-### File Signature Spoofing & Unhandled Upload Errors
-#### Summary
-| Field | Value |
-|---|---|
-| Issue Type | File Type Validation Bypass & Unhandled Async Rejection |
+| Issue Type | Sensitive Information Exposure |
 | Impact | High |
-| Affected File | `server.ts:120`, `server.ts:619`, `server.ts:985` |
-| Test Scenario | Authenticated client sends `POST /api/media/upload` with `Content-Type: image/png` and body `<script>alert(1)</script>`, or sends malformed JSON/oversized payload to `/api/media/upload/init`. |
+| Affected File | `supabase_schema.sql:56`, `supabase_schema.sql:82`, `src/lib/supabase.ts:663` |
+| Test Scenario | An anonymous or logged-in visitor queries `GET /rest/v1/profiles?select=email,phone` to harvest member emails and phone numbers. |
 
 #### How It Was Fixed
-Added `hasValidMagicBytes` verification against binary file headers on direct uploads and non-transcoded fallback completions, wrapped async handlers with `asyncHandler`, and installed an Express JSON error handler.
+Restricted `profiles` `SELECT` access (`profiles_select_own_or_admin`, `supabase_schema.sql:56`) to the record owner or verified admin, and introduced `public.public_profiles` (`supabase_schema.sql:82`) exposing only non-sensitive display attributes (`id`, `full_name`, `avatar_url`, `city`, `account_type`) for feed rendering (`src/lib/supabase.ts:669`).
 
 #### Step-by-Step Trace
 | Step | What Happens in the Code | Outcome |
 |---|---|---|
-| 1 | Authenticated request hits `POST /api/media/upload` with `Content-Type: image/png` and non-PNG bytes | Passes `express.raw` buffer parser |
-| 2 | Handler invokes `hasValidMagicBytes(req.body, 'png')` at `server.ts:619` | Returns `false` because bytes do not start with `89 50 4E 47 0D 0A 1A 0A`; responds **HTTP 400** without writing to disk |
-| 3 | Oversized or malformed request triggers Express middleware error | Caught by global JSON error handler at `server.ts:985`, returning structured **HTTP 400/413/500 JSON** |
+| 1 | Unauthorized caller requests `GET /rest/v1/profiles?select=email,phone` | Enters `profiles_select_own_or_admin` at `supabase_schema.sql:56` |
+| 2 | `auth.uid()::text = id::text` and `public.is_fj_admin()` return `false` for other users' rows | Other users' rows are **Filtered Out** |
+| 3 | Feed components call `fetchProfilesMapByIds()` at `src/lib/supabase.ts:663` | Queries `public.public_profiles` containing zero `email` or `phone` columns |
 
 #### Conclusion
-**Fix Verified** - Spoofed media files are rejected before hitting disk, and route errors always produce safe JSON responses without crashing the server.
+**Fix Verified** - Feed author cards render safely without exposing private emails or phone numbers to unprivileged callers.
 
 ---
 
-### API Rate Limiting, HTTPS Enforcement, Form Anti-Spam & Consent Analytics
+### Web Push Endpoint SSRF & Spoofed Push Notification Abuse
 #### Summary
 | Field | Value |
 |---|---|
-| Issue Type | Unthrottled API Requests, Form Abuse & Analytics Privacy |
-| Impact | Medium |
-| Affected File | `server.ts:739`, `server.ts:766`, `server.ts:820`, `src/lib/validation.ts`, `src/lib/consentAnalytics.ts` |
-| Test Scenario | Submit an unallowlisted analytics event name, exceed `/api/*` rate limit window, or submit a form with the hidden honeypot field populated / rapid repeat clicks. |
+| Issue Type | Server-Side Request Forgery & Unauthorized Notification Dispatch |
+| Impact | High |
+| Affected File | `api/_lib/pushUtils.ts:211`, `api/push/notify.ts:91`, `server.ts:522` |
+| Test Scenario | Authenticated caller subscribes an internal/arbitrary URL (`https://169.254.169.254/latest/meta-data/` or `https://attacker.example/hook`) to `/api/push/subscribe`, or calls `/api/push/notify` with `url: "//evil.com"` and no database relation. |
 
 #### How It Was Fixed
-Added Express security headers + production HTTPS redirect (`server.ts:739`), sliding-window rate limiter (`server.ts:769`), strict allowlisted `POST /api/analytics/event` endpoint (`server.ts:820`), honeypot + cooldown anti-spam helper (`src/lib/validation.ts`), and consent-checked analytics tracker (`src/lib/consentAnalytics.ts`).
+Enforced strict Web Push host allowlisting in `isSafePushEndpoint` (`api/_lib/pushUtils.ts:211`, `server.ts:225`) blocking non-443 ports, credentials, loopback/private IP ranges, and unknown domains; enforced `sanitizeNotificationPath` (`api/_lib/pushUtils.ts:240`) blocking `//`, `\`, and `/api/` paths; and verified sender identity plus DB relation via `verifyPushNotificationContext` (`api/push/notify.ts:91`).
 
 #### Step-by-Step Trace
 | Step | What Happens in the Code | Outcome |
 |---|---|---|
-| 1 | Client sends `POST /api/analytics/event` with `{ event: "arbitrary_xss" }` | Server checks `ALLOWED_ANALYTICS_EVENTS.has(eventName)` at `server.ts:825` and returns **HTTP 400** |
-| 2 | Automated script triggers >90 requests/min on `/api/*` from the same IP+path | `createRateLimiter` at `server.ts:791` sets `Retry-After` and returns **HTTP 429** |
-| 3 | Bot fills hidden `<HoneypotField />` or double-submits form within cooldown | `checkFormAntiSpam` blocks submission in the browser without writing to Firestore |
-| 4 | User chooses `Refuser non essentiels` in cookie banner | `trackAnalyticsEvent` exits early and emits zero network beacons |
+| 1 | Caller posts `endpoint: "https://attacker.example/hook"` to `/api/push/subscribe` | Enters `isSafePushEndpoint` at `api/_lib/pushUtils.ts:211` / `server.ts:523` |
+| 2 | `isTrustedPushHost("attacker.example")` returns `false` | Endpoint rejected with **HTTP 400** before storage or outbound fetch |
+| 3 | Caller posts `url: "//evil.com"` to `/api/push/notify` | `sanitizeNotificationPath` at `api/_lib/pushUtils.ts:245` rewrites `//evil.com` to `/` |
+| 4 | When `SUPABASE_SERVICE_ROLE_KEY` is configured, `verifyPushNotificationContext` checks DB backing record | Unrelated notifications are blocked with **HTTP 403** |
 
 #### Conclusion
-**Fix Verified** - API routes enforce security headers and rate limits, forms block automated honeypot/flood submissions, and analytics only run after explicit user opt-in.
+**Fix Verified** - Outbound push requests only target verified browser push services, notification clicks stay on internal app routes, and fabricated push alerts are blocked.
 
+---
+
+### OAuth Redirect Hijacking & Active SVG Upload Bypass
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Untrusted OAuth Redirect & Active Script File Upload |
+| Impact | High |
+| Affected File | `src/lib/supabase.ts:201`, `src/lib/supabase.ts:571`, `src/lib/mediaCompression.ts:160` |
+| Test Scenario | Attempt to pass a non-Supabase OAuth `data.url` to `window.open` / popup navigation, or upload an `image/svg+xml` payload disguised as a profile/post image. |
+
+#### How It Was Fixed
+Validated OAuth popup navigation URLs against `https:` and `new URL(SUPABASE_URL).origin` (`src/lib/supabase.ts:201`), replaced `document.write` with DOM `textContent` (`src/lib/supabase.ts:171`), rejected `image/svg+xml` in `compressImageFile` (`src/lib/mediaCompression.ts:160`), and enforced `ALLOWED_UPLOAD_MIME_TYPES` plus 25 MB bounds in `uploadBlobToFjTechMedia` (`src/lib/supabase.ts:549`) alongside Supabase Storage bucket MIME policies.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Malformed or off-origin `data.url` is returned during `signInWithGoogle()` | Parsed at `src/lib/supabase.ts:203` and checked against `new URL(SUPABASE_URL).origin` |
+| 2 | Mismatched origin sets `safeOAuthUrl = ""`, closes popup, and throws an error | **Navigation Blocked** |
+| 3 | User selects or supplies an `image/svg+xml` blob to `compressImageFile` or `uploadBlobToFjTechMedia` | `compressImageFile` rejects SVG and `ALLOWED_UPLOAD_MIME_TYPES` at `src/lib/supabase.ts:571` throws before XHR upload |
+
+#### Conclusion
+**Fix Verified** - OAuth popups only navigate to the verified Supabase project origin, and active SVG payloads cannot be uploaded through client media helpers or Supabase Storage policies.

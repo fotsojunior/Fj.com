@@ -15,12 +15,6 @@ export interface BgPublishJobRecord {
   errorMessage?: string;
   createdAtMs: number;
   updatedAtMs: number;
-  firebaseConfig: {
-    projectId: string;
-    apiKey: string;
-    firestoreDatabaseId: string;
-    storageBucket?: string;
-  };
   idToken: string;
   videoBlob: Blob | null;
   videoMimeType: string;

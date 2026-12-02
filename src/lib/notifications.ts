@@ -1,4 +1,3 @@
-import { serverTimestamp } from 'firebase/firestore';
 import type { NotificationType } from '../types';
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -40,7 +39,7 @@ export function buildNotificationPayload(input: CreateNotificationInput) {
     contextTitle: (input.contextTitle || '').trim().slice(0, 120),
     relatedId: input.relatedId.slice(0, 128),
     read: false,
-    createdAt: serverTimestamp(),
+    createdAt: new Date().toISOString(),
   };
 }
 

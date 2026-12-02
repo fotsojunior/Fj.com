@@ -1,17 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
-  collection,
-  doc,
-  increment,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
-import {
   AlertCircle,
   Bell,
   BellRing,
@@ -49,6 +38,7 @@ import {
 } from 'lucide-react';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { FjChatModal } from './components/FjChatModal';
+import { FloatingHelpWidget } from './components/FloatingHelpWidget';
 import {
   CreateStoryModal,
   ServiceRequestModal,
@@ -58,7 +48,6 @@ import {
   IncomingNotificationBanner,
   NotificationsPanel,
 } from './components/NotificationsPanel';
-import firebaseConfig from '../firebase-applet-config.json';
 import { PhotoLightboxModal, type LightboxPhoto } from './components/PhotoLightboxModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { CategoryIcon, StoryAvatarVisual } from './components/StoryAvatarVisual';
@@ -73,14 +62,6 @@ import {
   reopenCookieConsentBanner,
   trackAnalyticsEvent,
 } from './lib/consentAnalytics';
-import {
-  auth as firebaseAuth,
-  db,
-  handleFirestoreError,
-  isFirestoreOfflineError,
-  OperationType,
-  testConnection,
-} from './lib/firebase';
 import {
   createSupabasePost,
   createSupabaseStatut,
@@ -222,7 +203,8 @@ import type {
   VideoPost,
 } from './types';
 
-const CACHED_TECHNICIANS_KEY = 'fj_cached_technicians_v1';
+const CACHED_TECHNICIANS_KEY = 'fj_cached_technicians_v2';
+const LEGACY_CACHED_TECHNICIANS_KEY = 'fj_cached_technicians_v1';
 const USER_NEIGHBORHOOD_KEY = 'fj_user_neighborhood_v1';
 const THEME_STORAGE_KEY = 'fj_theme_v1';
 const TECH_VIEW_MODE_KEY = 'fj_tech_view_mode_v1';
@@ -313,59 +295,6 @@ function buildUrlForRoute(route: AppRouteView): string {
 
 function getRouteKey(route: AppRouteView): string {
   return route.kind === 'tab' ? `tab:${route.tab}` : route.kind;
-}
-
-function mapTechnicianDoc(id: string, data: Record<string, unknown>): TechnicianProfile {
-  return {
-    id,
-    uid: String(data.uid || id),
-    name: String(data.name || ''),
-    avatarUrl: String(data.avatarUrl || ''),
-    whatsappPhone: String(data.whatsappPhone || ''),
-    specialty: String(data.specialty || ''),
-    city: String(data.city || ''),
-    neighborhood: String(data.neighborhood || ''),
-    bio: String(data.bio || ''),
-    hourlyRateFcfa: Number(data.hourlyRateFcfa || 5000),
-    experienceYears: Number(data.experienceYears || 1),
-    rating: Number(data.rating || 5),
-    reviewCount: Number(data.reviewCount || 0),
-    available: Boolean(data.available),
-    verified: Boolean(data.verified),
-    mediaType: data.mediaType === 'photos' ? 'photos' : 'none',
-    mediaUrls:
-      data.mediaType === 'photos' && Array.isArray(data.mediaUrls)
-        ? data.mediaUrls.map(String)
-        : [],
-  };
-}
-
-function mergeItemsById<T extends { id: string }>(primary: T[], secondary: T[]): T[] {
-  const map = new Map<string, T>();
-  for (const item of primary) {
-    if (item.id) map.set(item.id, item);
-  }
-  for (const item of secondary) {
-    if (item.id && !map.has(item.id)) map.set(item.id, item);
-  }
-  return Array.from(map.values());
-}
-
-function mergeTechniciansByIdentity(
-  primary: TechnicianProfile[],
-  secondary: TechnicianProfile[]
-): TechnicianProfile[] {
-  const map = new Map<string, TechnicianProfile>();
-  const seenUids = new Set<string>();
-  for (const item of primary) {
-    if (item.id) map.set(item.id, item);
-    if (item.uid) seenUids.add(item.uid);
-  }
-  for (const item of secondary) {
-    if (!item.id || map.has(item.id) || (item.uid && seenUids.has(item.uid))) continue;
-    map.set(item.id, item);
-  }
-  return Array.from(map.values());
 }
 
 export default function App() {
@@ -523,7 +452,6 @@ export default function App() {
   const [hasMoreProducts, setHasMoreProducts] = useState<boolean>(false);
   const [loadingMoreProducts, setLoadingMoreProducts] = useState<boolean>(false);
   const [remoteVideos, setRemoteVideos] = useState<VideoPost[]>([]);
-  const knownVideoIdsRef = useRef<Set<string>>(new Set());
   const [videosLimit, setVideosLimit] = useState<number>(12);
   const [hasMoreVideos, setHasMoreVideos] = useState<boolean>(false);
   const [loadingMoreVideos, setLoadingMoreVideos] = useState<boolean>(false);
@@ -1007,7 +935,6 @@ export default function App() {
       const targetLimit = limitOverride ?? videosLimit;
       try {
         const nextVideos = await fetchSupabasePosts(targetLimit);
-        knownVideoIdsRef.current = new Set(nextVideos.map((v) => v.id));
         setRemoteVideos(nextVideos);
         setHasMoreVideos(nextVideos.length >= targetLimit);
       } catch (err) {
@@ -1334,12 +1261,6 @@ export default function App() {
             statusText: initialSnap.status || 'Publication en cours...',
             createdAtMs: Date.now(),
             updatedAtMs: Date.now(),
-            firebaseConfig: {
-              projectId: firebaseConfig.projectId,
-              apiKey: firebaseConfig.apiKey,
-              firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
-              storageBucket: firebaseConfig.storageBucket,
-            },
             idToken: freshToken,
             videoBlob: preuploadResult ? null : payload.preparedVideo?.videoBlob || null,
             videoMimeType: payload.preparedVideo?.videoMimeType || 'video/mp4',
@@ -1621,11 +1542,15 @@ export default function App() {
       const safeCity = rawCity.length >= 2 ? rawCity : 'Bertoua';
       const rawCategory = (payload.category || '').trim().slice(0, 50);
       const safeCategory = rawCategory.length >= 2 ? rawCategory : 'Électricité';
-      const rawTitle = (payload.title || '').trim().slice(0, VALIDATION_LIMITS.STORY_TITLE_MAX);
-      const safeTitle = rawTitle.length >= 2 ? rawTitle : `Statut ${safeCategory}`;
+      const customTitle = (payload.title || '').trim().slice(0, VALIDATION_LIMITS.STORY_TITLE_MAX);
       const rawCaption = (payload.caption || '').trim().slice(0, VALIDATION_LIMITS.STORY_CAPTION_MAX);
-      const safeCaption =
-        rawCaption.length >= 4 ? rawCaption : `${safeTitle} (${safeCity})`.slice(0, VALIDATION_LIMITS.STORY_CAPTION_MAX);
+      const safeCaption = rawCaption;
+      const safeTitle =
+        customTitle.length >= 2
+          ? customTitle
+          : rawCaption
+            ? rawCaption.slice(0, 60)
+            : `Statut ${safeCategory}`;
       const safeAccentColor = (payload.accentColor || '#2563EB').trim().slice(0, 20) || '#2563EB';
 
       const durationSeconds = payload.preparedVideo
@@ -1716,12 +1641,6 @@ export default function App() {
             statusText: initialSnap.status || 'Publication en cours...',
             createdAtMs: Date.now(),
             updatedAtMs: Date.now(),
-            firebaseConfig: {
-              projectId: firebaseConfig.projectId,
-              apiKey: firebaseConfig.apiKey,
-              firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
-              storageBucket: firebaseConfig.storageBucket,
-            },
             idToken: freshToken,
             videoBlob: preuploadResult ? null : payload.preparedVideo?.videoBlob || null,
             videoMimeType: payload.preparedVideo?.videoMimeType || 'video/mp4',
@@ -1927,8 +1846,13 @@ export default function App() {
 
               await createSupabaseStatut({
                 userId: payload.authorUid,
-                mediaUrl: sanitizeMediaUrl(mediaUrl).slice(0, 1000),
+                mediaUrl: mediaType === 'text' ? '' : sanitizeMediaUrl(mediaUrl).slice(0, 1000),
                 mediaType,
+                caption: safeCaption,
+                title: customTitle,
+                city: safeCity,
+                category: safeCategory,
+                accentColor: safeAccentColor,
               });
               await refreshSupabaseStatuts();
 
@@ -2209,17 +2133,19 @@ export default function App() {
     };
   }, [requestedVideoId, remoteVideos, sharedExtraVideo, showToast]);
 
-  // Startup connection check, online/offline listeners & Supabase Google Auth listener
+  // Startup cleanup of legacy pre-Supabase cache, online/offline listeners & Supabase Google Auth
   useEffect(() => {
+    try {
+      localStorage.removeItem(LEGACY_CACHED_TECHNICIANS_KEY);
+    } catch {
+      // ignore storage errors
+    }
+
     let active = true;
-    testConnection().then((ok) => {
-      if (active) setServerReachable(ok);
-    });
+    setServerReachable(typeof navigator !== 'undefined' ? navigator.onLine : true);
     const handleOnline = () => {
       setIsOnline(true);
-      testConnection().then((ok) => {
-        if (active) setServerReachable(ok);
-      });
+      setServerReachable(true);
     };
     const handleOffline = () => {
       setIsOnline(false);
@@ -2283,25 +2209,9 @@ export default function App() {
     };
   }, [refreshSupabasePosts, refreshSupabaseStatuts]);
 
-  // Public listeners (reviews, shops, likes/comments preview: Supabase + legacy Firestore merge)
+  // Public Supabase listeners (reviews, shops, likes, comments)
   useEffect(() => {
     let active = true;
-    let fsReviews: ReviewItem[] = [];
-    let sbReviews: ReviewItem[] = [];
-    let fsShops: ShopStorefront[] = [];
-    let sbShops: ShopStorefront[] = [];
-    let fsVideoLikes: VideoLike[] = [];
-    let sbVideoLikes: VideoLike[] = [];
-    let fsVideoComments: VideoComment[] = [];
-    let sbVideoComments: VideoComment[] = [];
-
-    const syncAll = () => {
-      if (!active) return;
-      setReviews(mergeItemsById(sbReviews, fsReviews));
-      setRemoteShops(mergeItemsById(sbShops, fsShops));
-      setVideoLikes(mergeItemsById(sbVideoLikes, fsVideoLikes));
-      setVideoComments(mergeItemsById(sbVideoComments, fsVideoComments));
-    };
 
     const loadPublicSupabase = async () => {
       try {
@@ -2312,11 +2222,11 @@ export default function App() {
           fetchSupabaseVideoComments(undefined, 150),
         ]);
         if (!active) return;
-        sbReviews = r;
-        sbShops = s;
-        sbVideoLikes = l;
-        sbVideoComments = c;
-        syncAll();
+        setReviews(r);
+        setRemoteShops(s);
+        setVideoLikes(l);
+        setVideoComments(c);
+        setServerReachable(true);
       } catch {
         // Keep existing state on transient errors
       }
@@ -2354,110 +2264,10 @@ export default function App() {
       })
       .subscribe();
 
-    const reviewsQuery = query(collection(db, 'reviews'), orderBy('createdAt', 'desc'), limit(100));
-    const unsubReviews = onSnapshot(
-      reviewsQuery,
-      (snap) => {
-        fsReviews = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            authorUid: String(data.authorUid || ''),
-            authorName: String(data.authorName || ''),
-            technicianId: String(data.technicianId || ''),
-            rating: Number(data.rating || 5),
-            comment: String(data.comment || ''),
-            createdAt: data.createdAt,
-          };
-        });
-        syncAll();
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'reviews');
-      }
-    );
-
-    const unsubShops = onSnapshot(
-      query(collection(db, 'shops'), orderBy('createdAt', 'desc'), limit(100)),
-      (snap) => {
-        fsShops = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            ownerUid: String(data.ownerUid || ''),
-            ownerName: String(data.ownerName || ''),
-            ownerAvatarUrl: String(data.ownerAvatarUrl || ''),
-            whatsappPhone: String(data.whatsappPhone || ''),
-            name: String(data.name || ''),
-            city: String(data.city || ''),
-            category: String(data.category || ''),
-            description: String(data.description || ''),
-            logoUrl: String(data.logoUrl || ''),
-            accentColor: String(data.accentColor || '#2563EB'),
-            createdAt: data.createdAt,
-            updatedAt: data.updatedAt,
-          };
-        });
-        syncAll();
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'shops');
-      }
-    );
-
-    const unsubVideoLikes = onSnapshot(
-      query(collection(db, 'videoLikes'), limit(400)),
-      (snap) => {
-        fsVideoLikes = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            videoId: String(data.videoId || ''),
-            userUid: String(data.userUid || ''),
-            createdAt: data.createdAt,
-          };
-        });
-        syncAll();
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'videoLikes');
-      }
-    );
-
-    const unsubVideoComments = onSnapshot(
-      query(collection(db, 'videoComments'), orderBy('createdAt', 'desc'), limit(150)),
-      (snap) => {
-        fsVideoComments = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            videoId: String(data.videoId || ''),
-            authorUid: String(data.authorUid || ''),
-            authorName: String(data.authorName || ''),
-            authorAvatarUrl: String(data.authorAvatarUrl || ''),
-            text: String(data.text || ''),
-            createdAt: data.createdAt,
-          };
-        });
-        syncAll();
-      },
-      (err) => {
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'videoComments');
-      }
-    );
-
     return () => {
       active = false;
       window.removeEventListener(SUPABASE_SYNC_EVENT, handleSync);
       void supabase.removeChannel(publicChannel);
-      unsubReviews();
-      unsubShops();
-      unsubVideoLikes();
-      unsubVideoComments();
     };
   }, []);
 
@@ -2465,43 +2275,34 @@ export default function App() {
     setTechniciansLimit(24);
   }, [selectedCity]);
 
-  // Paginated & city-scoped listener for technicians (Supabase + legacy Firestore merge)
+  // Paginated & city-scoped Supabase listener for technicians
   useEffect(() => {
     let active = true;
     const isAllCities = selectedCity === 'Toutes les villes';
-    let fsTechs: TechnicianProfile[] = [];
-    let sbTechs: TechnicianProfile[] = [];
-
-    const syncTechs = (shouldPersistCache: boolean) => {
-      if (!active) return;
-      const merged = mergeTechniciansByIdentity(sbTechs, fsTechs);
-      setRemoteTechnicians(merged);
-      if (isAllCities && shouldPersistCache && merged.length > 0) {
-        try {
-          localStorage.setItem(CACHED_TECHNICIANS_KEY, JSON.stringify(merged.slice(0, 24)));
-        } catch {
-          // ignore storage quota errors
-        }
-      }
-      setHasMoreTechnicians(
-        fsTechs.length >= techniciansLimit || sbTechs.length >= techniciansLimit
-      );
-      setLoadingMoreTechnicians(false);
-      setTechniciansLoading(false);
-    };
 
     const loadSupabaseTechs = async () => {
       try {
         const items = await fetchSupabaseTechnicians(selectedCity, techniciansLimit);
         if (!active) return;
-        sbTechs = items;
-        if (items.length > 0 || fsTechs.length > 0) {
-          syncTechs(true);
-        } else {
-          setTechniciansLoading(false);
-          setLoadingMoreTechnicians(false);
+        setRemoteTechnicians(items);
+        setServerReachable(true);
+        if (isAllCities) {
+          try {
+            if (items.length > 0) {
+              localStorage.setItem(CACHED_TECHNICIANS_KEY, JSON.stringify(items.slice(0, 24)));
+            } else {
+              localStorage.removeItem(CACHED_TECHNICIANS_KEY);
+            }
+          } catch {
+            // ignore storage quota errors
+          }
         }
+        setHasMoreTechnicians(items.length >= techniciansLimit);
       } catch {
+        if (active && typeof navigator !== 'undefined' && !navigator.onLine) {
+          setServerReachable(false);
+        }
+      } finally {
         if (active) {
           setTechniciansLoading(false);
           setLoadingMoreTechnicians(false);
@@ -2526,71 +2327,26 @@ export default function App() {
       })
       .subscribe();
 
-    const techniciansQuery = isAllCities
-      ? query(collection(db, 'technicians'), limit(techniciansLimit))
-      : query(
-          collection(db, 'technicians'),
-          where('city', '>=', selectedCity),
-          where('city', '<=', `${selectedCity}\uf8ff`),
-          limit(techniciansLimit)
-        );
-
-    const unsubTechs = onSnapshot(
-      techniciansQuery,
-      (snap) => {
-        const items: TechnicianProfile[] = snap.docs.map((d) => mapTechnicianDoc(d.id, d.data()));
-        if (!snap.metadata.fromCache) {
-          setServerReachable(true);
-        }
-        if (!snap.metadata.fromCache || items.length > 0 || !isAllCities) {
-          fsTechs = items;
-          syncTechs(true);
-        } else {
-          setLoadingMoreTechnicians(false);
-          setTechniciansLoading(false);
-        }
-      },
-      (err) => {
-        setLoadingMoreTechnicians(false);
-        setTechniciansLoading(false);
-        if (isFirestoreOfflineError(err)) {
-          setServerReachable(false);
-          return;
-        }
-        handleFirestoreError(err, OperationType.LIST, 'technicians');
-      }
-    );
-
     return () => {
       active = false;
       window.removeEventListener(SUPABASE_SYNC_EVENT, handleSync);
       void supabase.removeChannel(techChannel);
-      unsubTechs();
     };
   }, [techniciansLimit, selectedCity]);
 
-  // Paginated public listener for boutique articles (Supabase + legacy Firestore merge)
+  // Paginated public Supabase listener for boutique articles
   useEffect(() => {
     let active = true;
-    let fsProducts: BoutiqueProduct[] = [];
-    let sbProducts: BoutiqueProduct[] = [];
-
-    const syncProducts = () => {
-      if (!active) return;
-      setRemoteProducts(mergeItemsById(sbProducts, fsProducts));
-      setHasMoreProducts(
-        fsProducts.length >= boutiqueLimit || sbProducts.length >= boutiqueLimit
-      );
-      setLoadingMoreProducts(false);
-    };
 
     const loadSupabaseProducts = async () => {
       try {
         const items = await fetchSupabaseBoutiqueItems(boutiqueLimit);
         if (!active) return;
-        sbProducts = items;
-        syncProducts();
+        setRemoteProducts(items);
+        setHasMoreProducts(items.length >= boutiqueLimit);
       } catch {
+        // Keep existing state on transient errors
+      } finally {
         if (active) setLoadingMoreProducts(false);
       }
     };
@@ -2612,75 +2368,26 @@ export default function App() {
       })
       .subscribe();
 
-    const boutiqueQuery = query(
-      collection(db, 'boutiqueItems'),
-      orderBy('createdAt', 'desc'),
-      limit(boutiqueLimit)
-    );
-    const unsubBoutique = onSnapshot(
-      boutiqueQuery,
-      (snap) => {
-        fsProducts = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            ownerUid: String(data.ownerUid || ''),
-            ownerName: String(data.ownerName || ''),
-            ownerAvatarUrl: String(data.ownerAvatarUrl || ''),
-            whatsappPhone: String(data.whatsappPhone || ''),
-            shopId: String(data.shopId || ''),
-            shopName: String(data.shopName || ''),
-            shopLogoUrl: String(data.shopLogoUrl || ''),
-            title: String(data.title || ''),
-            category: String(data.category || ''),
-            brand: String(data.brand || ''),
-            priceFcfa: Number(data.priceFcfa || 0),
-            stockCity: String(data.stockCity || ''),
-            description: String(data.description || ''),
-            imageUrls: Array.isArray(data.imageUrls) ? data.imageUrls.map(String) : [],
-            specs: ['Vendeur vérifié FJ', 'Paiement à la livraison'],
-            accentColor: String(data.accentColor || '#2563EB'),
-          };
-        });
-        syncProducts();
-      },
-      (err) => {
-        setLoadingMoreProducts(false);
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'boutiqueItems');
-      }
-    );
-
     return () => {
       active = false;
       window.removeEventListener(SUPABASE_SYNC_EVENT, handleSync);
       void supabase.removeChannel(boutiqueChannel);
-      unsubBoutique();
     };
   }, [boutiqueLimit]);
 
-  // Paginated public listener for partner companies (Supabase + legacy Firestore merge)
+  // Paginated public Supabase listener for partner companies
   useEffect(() => {
     let active = true;
-    let fsCompanies: CompanyListing[] = [];
-    let sbCompanies: CompanyListing[] = [];
-
-    const syncCompanies = () => {
-      if (!active) return;
-      setRemoteCompanies(mergeItemsById(sbCompanies, fsCompanies));
-      setHasMoreCompanies(
-        fsCompanies.length >= companiesLimit || sbCompanies.length >= companiesLimit
-      );
-      setLoadingMoreCompanies(false);
-    };
 
     const loadSupabaseCompanies = async () => {
       try {
         const items = await fetchSupabaseCompanies(companiesLimit);
         if (!active) return;
-        sbCompanies = items;
-        syncCompanies();
+        setRemoteCompanies(items);
+        setHasMoreCompanies(items.length >= companiesLimit);
       } catch {
+        // Keep existing state on transient errors
+      } finally {
         if (active) setLoadingMoreCompanies(false);
       }
     };
@@ -2702,51 +2409,10 @@ export default function App() {
       })
       .subscribe();
 
-    const companiesQuery = query(
-      collection(db, 'companies'),
-      orderBy('createdAt', 'desc'),
-      limit(companiesLimit)
-    );
-    const unsubCompanies = onSnapshot(
-      companiesQuery,
-      (snap) => {
-        fsCompanies = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            ownerUid: String(data.ownerUid || ''),
-            ownerName: String(data.ownerName || ''),
-            ownerAvatarUrl: String(data.ownerAvatarUrl || ''),
-            whatsappPhone: String(data.whatsappPhone || ''),
-            name: String(data.name || ''),
-            sector: String(data.sector || ''),
-            city: String(data.city || ''),
-            neighborhood: String(data.neighborhood || ''),
-            teamSize: String(data.teamSize || ''),
-            certifications: String(data.certifications || ''),
-            description: String(data.description || ''),
-            startingBudgetFcfa: Number(data.startingBudgetFcfa || 0),
-            mediaType: data.mediaType === 'photos' ? 'photos' : 'none',
-            mediaUrls:
-              data.mediaType === 'photos' && Array.isArray(data.mediaUrls)
-                ? data.mediaUrls.map(String)
-                : [],
-          };
-        });
-        syncCompanies();
-      },
-      (err) => {
-        setLoadingMoreCompanies(false);
-        if (isFirestoreOfflineError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'companies');
-      }
-    );
-
     return () => {
       active = false;
       window.removeEventListener(SUPABASE_SYNC_EVENT, handleSync);
       void supabase.removeChannel(companiesChannel);
-      unsubCompanies();
     };
   }, [companiesLimit]);
 
@@ -3243,35 +2909,13 @@ export default function App() {
     }
   };
 
-  const handleRecordVideoView = useCallback(
-    async (videoId: string) => {
-      if (!currentUser || !firebaseAuth.currentUser) return;
-      if (!knownVideoIdsRef.current.has(videoId)) return;
-      try {
-        await updateDoc(doc(db, 'videos', videoId), {
-          viewsCount: increment(1),
-        });
-      } catch {
-        // Ignore transient view-counter update errors
-      }
-    },
-    [currentUser]
-  );
+  const handleRecordVideoView = useCallback(async (_videoId: string) => {
+    // Video views are tracked in-session; legacy Firestore counter writes removed
+  }, []);
 
-  const handleRecordVideoShare = useCallback(
-    async (videoId: string) => {
-      if (!currentUser || !firebaseAuth.currentUser) return;
-      if (!knownVideoIdsRef.current.has(videoId)) return;
-      try {
-        await updateDoc(doc(db, 'videos', videoId), {
-          sharesCount: increment(1),
-        });
-      } catch {
-        // Ignore transient share-counter update errors
-      }
-    },
-    [currentUser]
-  );
+  const handleRecordVideoShare = useCallback(async (_videoId: string) => {
+    // Video shares are tracked via share intent; legacy Firestore counter writes removed
+  }, []);
 
   const unreadNotificationsCount = useMemo(
     () => notifications.filter((n) => !n.read).length,
@@ -5393,6 +5037,26 @@ export default function App() {
           </aside>
         );
       })()}
+
+      {/* Floating Help & Customer Support Button */}
+      <FloatingHelpWidget
+        hideTrigger={Boolean(
+          activeStoryAuthorUid ||
+            createStoryOpen ||
+            detailTech ||
+            bookingTarget ||
+            lightboxState ||
+            chatTarget ||
+            notificationsOpen ||
+            drawerOpen
+        )}
+        onNavigate={(tab, subTab) => {
+          if (subTab) {
+            setAccountSubTab(subTab);
+          }
+          setActiveTab(tab);
+        }}
+      />
 
       {/* Toast Notification */}
       {toastMessage && (

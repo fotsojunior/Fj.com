@@ -435,10 +435,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
         return;
       }
     }
-    const cleanTitle = (rawTitle || `Statut ${safeCategory} · ${safeCity}`).slice(
-      0,
-      VALIDATION_LIMITS.STORY_TITLE_MAX
-    );
+    const cleanTitle = rawTitle.slice(0, VALIDATION_LIMITS.STORY_TITLE_MAX);
 
     const rawCaption = caption.trim();
     if (storyMode === 'text' || rawCaption.length > 0) {
@@ -453,9 +450,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
         return;
       }
     }
-    const cleanCaption = (
-      rawCaption || `${cleanTitle} (${safeCity})`
-    ).slice(0, VALIDATION_LIMITS.STORY_CAPTION_MAX);
+    const cleanCaption = rawCaption.slice(0, VALIDATION_LIMITS.STORY_CAPTION_MAX);
 
     const rawAuthorName = displayName.slice(0, 80);
     const authorName = rawAuthorName.length >= 2 ? rawAuthorName : 'Membre FJ';

@@ -1,5 +1,6 @@
 import { createClient, type Session, type User as SupabaseUser } from '@supabase/supabase-js';
 import type { StoryItem, VideoPost } from '../types';
+import { sanitizeMediaUrl } from './url';
 
 const DEFAULT_SUPABASE_URL = 'https://hhdzdearjolykebtuyul.supabase.co';
 const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_cMKlwo4n16Iag8M3wJdgSA_8xIN0gKO';
@@ -77,6 +78,11 @@ export interface SupabaseStatutRow {
   user_id: string;
   media_url?: string | null;
   media_type?: string | null;
+  caption?: string | null;
+  title?: string | null;
+  city?: string | null;
+  category?: string | null;
+  accent_color?: string | null;
   created_at?: string | null;
   expires_at?: string | null;
   profiles?: SupabaseProfileRow | SupabaseProfileRow[] | null;
@@ -168,11 +174,16 @@ export async function signInWithGoogle(): Promise<AppUser | null> {
   }
 
   try {
-    popup.document.write(
-      '<p style="font-family:system-ui,sans-serif;text-align:center;margin-top:40vh;color:#1e293b;">Redirection vers Google en cours...</p>'
-    );
+    const doc = popup.document;
+    const p = doc.createElement('p');
+    p.textContent = 'Redirection vers Google en cours...';
+    p.style.fontFamily = 'system-ui, sans-serif';
+    p.style.textAlign = 'center';
+    p.style.marginTop = '40vh';
+    p.style.color = '#1e293b';
+    doc.body.replaceChildren(p);
   } catch {
-    // ignore document write error
+    // ignore popup DOM setup error
   }
 
   const { data, error } = await supabase.auth.signInWithOAuth({
@@ -192,7 +203,27 @@ export async function signInWithGoogle(): Promise<AppUser | null> {
     throw error || new Error('Impossible de démarrer la connexion Google.');
   }
 
-  popup.location.href = data.url;
+  let safeOAuthUrl = '';
+  try {
+    const parsedOAuth = new URL(data.url);
+    const expectedOrigin = new URL(SUPABASE_URL).origin;
+    if (parsedOAuth.protocol === 'https:' && parsedOAuth.origin === expectedOrigin) {
+      safeOAuthUrl = parsedOAuth.toString();
+    }
+  } catch {
+    safeOAuthUrl = '';
+  }
+
+  if (!safeOAuthUrl) {
+    try {
+      popup.close();
+    } catch {
+      // ignore close error
+    }
+    throw new Error('URL de redirection OAuth invalide.');
+  }
+
+  popup.location.href = safeOAuthUrl;
 
   return new Promise<AppUser | null>((resolve, reject) => {
     let settled = false;
@@ -520,6 +551,15 @@ function waitForOnlineOrDelay(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+const ALLOWED_UPLOAD_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'video/mp4',
+  'video/webm',
+]);
+const MAX_STORAGE_UPLOAD_BYTES = 26_214_400; // 25 Mo
+
 export async function uploadBlobToFjTechMedia(options: {
   folder: 'posts' | 'statuts' | 'uploads';
   blob: Blob;
@@ -529,6 +569,17 @@ export async function uploadBlobToFjTechMedia(options: {
   onStatus?: (status: string) => void;
   signal?: AbortSignal;
 }): Promise<{ publicUrl: string; path: string }> {
+  const normalizedMime = (options.mimeType || options.blob.type || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  if (!ALLOWED_UPLOAD_MIME_TYPES.has(normalizedMime)) {
+    throw new Error('Format de fichier non autorisé (JPG, PNG, WebP, MP4, WebM uniquement).');
+  }
+  if (options.blob.size <= 0 || options.blob.size > MAX_STORAGE_UPLOAD_BYTES) {
+    throw new Error('La taille du fichier doit être comprise entre 1 octet et 25 Mo.');
+  }
+
   const { data: sessionData } = await supabase.auth.getSession();
   const session = sessionData.session;
   const user = session?.user;
@@ -536,7 +587,7 @@ export async function uploadBlobToFjTechMedia(options: {
     throw new Error('Connectez-vous avec Google pour publier un média.');
   }
 
-  const safeName = sanitizeStorageFileName(options.fileName || '', options.mimeType);
+  const safeName = sanitizeStorageFileName(options.fileName || '', normalizedMime);
   const objectPath = `${options.folder}/${user.id}/${Date.now()}_${safeName}`;
 
   const maxAttempts = 5;
@@ -619,14 +670,36 @@ async function fetchProfilesMapByIds(userIds: string[]): Promise<Map<string, Sup
   const uniqueIds = Array.from(new Set(userIds.filter(Boolean)));
   if (uniqueIds.length === 0) return map;
 
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('id, email, full_name, avatar_url')
+  const publicRes = await supabase
+    .from('public_profiles')
+    .select('id, full_name, avatar_url')
     .in('id', uniqueIds);
 
-  if (!error && Array.isArray(data)) {
-    for (const row of data as SupabaseProfileRow[]) {
-      map.set(row.id, row);
+  if (!publicRes.error && Array.isArray(publicRes.data)) {
+    for (const row of publicRes.data as Array<{ id: string; full_name?: string; avatar_url?: string }>) {
+      map.set(row.id, {
+        id: row.id,
+        email: '',
+        full_name: row.full_name || '',
+        avatar_url: sanitizeMediaUrl(row.avatar_url || ''),
+      });
+    }
+    return map;
+  }
+
+  const fallbackRes = await supabase
+    .from('profiles')
+    .select('id, full_name, avatar_url')
+    .in('id', uniqueIds);
+
+  if (!fallbackRes.error && Array.isArray(fallbackRes.data)) {
+    for (const row of fallbackRes.data as Array<{ id: string; full_name?: string; avatar_url?: string }>) {
+      map.set(row.id, {
+        id: row.id,
+        email: '',
+        full_name: row.full_name || '',
+        avatar_url: sanitizeMediaUrl(row.avatar_url || ''),
+      });
     }
   }
   return map;
@@ -637,8 +710,8 @@ function mapPostRowToVideoPost(
   profileMap?: Map<string, SupabaseProfileRow>
 ): VideoPost {
   const profile = resolveEmbeddedProfile(row.profiles, profileMap, row.user_id);
-  const authorName = profile?.full_name || profile?.email || 'Membre FJ';
-  const authorAvatarUrl = profile?.avatar_url || '';
+  const authorName = (profile?.full_name || '').trim() || 'Membre FJ';
+  const authorAvatarUrl = sanitizeMediaUrl(profile?.avatar_url || '');
   const rawCaption = String(row.caption || '').trim();
   const lines = rawCaption
     .split('\n')
@@ -647,7 +720,7 @@ function mapPostRowToVideoPost(
   const title = lines.length > 1 ? lines[0].slice(0, 120) : rawCaption.slice(0, 80) || 'Publication FJ';
   const summary = lines.length > 1 ? lines.slice(1).join('\n') : rawCaption;
 
-  const mediaUrl = String(row.media_url || '').trim();
+  const mediaUrl = sanitizeMediaUrl(String(row.media_url || '').trim());
   const rawMediaType = String(row.media_type || '').toLowerCase();
   const isVideo =
     rawMediaType === 'video' ||
@@ -687,14 +760,74 @@ function mapPostRowToVideoPost(
   };
 }
 
+const FJ_TEXT_STATUT_PREFIX = 'fjtext:';
+
+function isSafeHexColor(value?: string | null): string {
+  const trimmed = String(value || '').trim();
+  return /^#[0-9a-fA-F]{3,8}$/.test(trimmed) ? trimmed : '#2563EB';
+}
+
+function encodeTextStatutEnvelope(payload: {
+  caption: string;
+  title: string;
+  city: string;
+  category: string;
+  accentColor: string;
+}): string {
+  const build = (captionSlice: string) =>
+    `${FJ_TEXT_STATUT_PREFIX}${encodeURIComponent(
+      JSON.stringify({
+        c: captionSlice,
+        t: payload.title.slice(0, 80),
+        ci: payload.city.slice(0, 40),
+        ca: payload.category.slice(0, 40),
+        ac: payload.accentColor,
+      })
+    )}`;
+
+  let captionText = payload.caption.slice(0, 400);
+  let encoded = build(captionText);
+  while (encoded.length > 980 && captionText.length > 10) {
+    captionText = captionText.slice(0, Math.max(10, Math.floor(captionText.length * 0.8)));
+    encoded = build(captionText);
+  }
+  return encoded.slice(0, 1000);
+}
+
+function decodeTextStatutEnvelope(rawMediaUrl: string): {
+  caption?: string;
+  title?: string;
+  city?: string;
+  category?: string;
+  accentColor?: string;
+} | null {
+  if (!rawMediaUrl.startsWith(FJ_TEXT_STATUT_PREFIX)) return null;
+  try {
+    const jsonStr = decodeURIComponent(rawMediaUrl.slice(FJ_TEXT_STATUT_PREFIX.length));
+    const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      caption: typeof parsed.c === 'string' ? parsed.c : '',
+      title: typeof parsed.t === 'string' ? parsed.t : '',
+      city: typeof parsed.ci === 'string' ? parsed.ci : '',
+      category: typeof parsed.ca === 'string' ? parsed.ca : '',
+      accentColor: typeof parsed.ac === 'string' ? parsed.ac : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
 function mapStatutRowToStoryItem(
   row: SupabaseStatutRow,
   profileMap?: Map<string, SupabaseProfileRow>
 ): StoryItem {
   const profile = resolveEmbeddedProfile(row.profiles, profileMap, row.user_id);
-  const authorName = profile?.full_name || profile?.email || 'Membre FJ';
-  const authorAvatarUrl = profile?.avatar_url || '';
-  const mediaUrl = String(row.media_url || '').trim();
+  const authorName = (profile?.full_name || '').trim() || 'Membre FJ';
+  const authorAvatarUrl = sanitizeMediaUrl(profile?.avatar_url || '');
+  const rawMediaField = String(row.media_url || '').trim();
+  const textEnvelope = decodeTextStatutEnvelope(rawMediaField);
+  const mediaUrl = textEnvelope ? '' : sanitizeMediaUrl(rawMediaField);
   const rawMediaType = String(row.media_type || '').toLowerCase();
   const mediaType: StoryItem['mediaType'] =
     rawMediaType === 'video'
@@ -707,16 +840,24 @@ function mapStatutRowToStoryItem(
             : 'image'
           : 'text';
 
+  const caption = String(row.caption || textEnvelope?.caption || '').trim();
+  const customTitle = String(row.title || textEnvelope?.title || '').trim();
+  const city = String(row.city || textEnvelope?.city || '').trim() || 'Cameroun';
+  const category = String(row.category || textEnvelope?.category || '').trim() || 'Statut 24 h';
+  const accentColor = isSafeHexColor(row.accent_color || textEnvelope?.accentColor);
+  const resolvedTitle =
+    customTitle || (caption ? caption.slice(0, 60) : `Statut de ${authorName}`);
+
   return {
     id: String(row.id),
     authorUid: String(row.user_id || ''),
     authorName,
     authorAvatarUrl,
-    city: 'Cameroun',
-    category: 'Statut 24 h',
-    title: `Statut de ${authorName}`,
-    caption: '',
-    accentColor: '#2563EB',
+    city,
+    category,
+    title: resolvedTitle,
+    caption,
+    accentColor,
     mediaType,
     mediaUrl,
     thumbnailUrl: mediaType === 'image' ? mediaUrl : '',
@@ -727,17 +868,6 @@ function mapStatutRowToStoryItem(
 }
 
 export async function fetchSupabasePosts(limitCount = 60): Promise<VideoPost[]> {
-  const withJoin = await supabase
-    .from('posts')
-    .select('*, profiles(id, email, full_name, avatar_url)')
-    .order('created_at', { ascending: false })
-    .limit(limitCount);
-
-  if (!withJoin.error && Array.isArray(withJoin.data)) {
-    return (withJoin.data as SupabasePostRow[]).map((row) => mapPostRowToVideoPost(row));
-  }
-
-  // Fallback if posts.user_id FK references auth.users instead of profiles
   const plain = await supabase
     .from('posts')
     .select('*')
@@ -757,16 +887,6 @@ export async function fetchSupabasePosts(limitCount = 60): Promise<VideoPost[]> 
 }
 
 export async function fetchSupabasePostById(postId: string): Promise<VideoPost | null> {
-  const withJoin = await supabase
-    .from('posts')
-    .select('*, profiles(id, email, full_name, avatar_url)')
-    .eq('id', postId)
-    .maybeSingle();
-
-  if (!withJoin.error && withJoin.data) {
-    return mapPostRowToVideoPost(withJoin.data as SupabasePostRow);
-  }
-
   const plain = await supabase.from('posts').select('*').eq('id', postId).maybeSingle();
   if (plain.error || !plain.data) return null;
   const row = plain.data as SupabasePostRow;
@@ -809,18 +929,7 @@ export async function deleteSupabasePost(postId: string): Promise<void> {
 export async function fetchActiveSupabaseStatuts(limitCount = 60): Promise<StoryItem[]> {
   const nowIso = new Date().toISOString();
 
-  const withJoin = await supabase
-    .from('statuts')
-    .select('*, profiles(id, email, full_name, avatar_url)')
-    .gt('expires_at', nowIso)
-    .order('created_at', { ascending: false })
-    .limit(limitCount);
-
-  if (!withJoin.error && Array.isArray(withJoin.data)) {
-    return (withJoin.data as SupabaseStatutRow[]).map((row) => mapStatutRowToStoryItem(row));
-  }
-
-  // Fallback without PostgREST embed (and retry without expires_at filter if column relies on created_at)
+  // Read statuts without requesting private profile emails
   let plain = await supabase
     .from('statuts')
     .select('*')
@@ -854,29 +963,71 @@ export async function createSupabaseStatut(params: {
   userId: string;
   mediaUrl: string;
   mediaType: 'video' | 'image' | 'text';
+  caption?: string;
+  title?: string;
+  city?: string;
+  category?: string;
+  accentColor?: string;
 }): Promise<StoryItem | null> {
   const expiresAtIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  const cleanCaption = String(params.caption || '').trim().slice(0, 1000);
+  const cleanTitle = String(params.title || '').trim().slice(0, 150);
+  const cleanCity = String(params.city || '').trim().slice(0, 80) || 'Cameroun';
+  const cleanCategory = String(params.category || '').trim().slice(0, 80) || 'Statut 24 h';
+  const cleanAccent = isSafeHexColor(params.accentColor);
+  const safeMediaUrl = params.mediaType === 'text' ? '' : sanitizeMediaUrl(params.mediaUrl).slice(0, 1000);
+
   let res = await supabase
     .from('statuts')
     .insert({
       user_id: params.userId,
-      media_url: params.mediaUrl,
+      media_url: safeMediaUrl,
       media_type: params.mediaType,
+      caption: cleanCaption,
+      title: cleanTitle,
+      city: cleanCity,
+      category: cleanCategory,
+      accent_color: cleanAccent,
       expires_at: expiresAtIso,
     })
     .select('*')
     .single();
 
   if (res.error) {
+    // Fallback if extended text/metadata columns have not yet been applied to the database schema
+    const fallbackMediaUrl =
+      params.mediaType === 'text' && (cleanCaption || cleanTitle)
+        ? encodeTextStatutEnvelope({
+            caption: cleanCaption,
+            title: cleanTitle,
+            city: cleanCity,
+            category: cleanCategory,
+            accentColor: cleanAccent,
+          })
+        : safeMediaUrl;
+
     res = await supabase
       .from('statuts')
       .insert({
         user_id: params.userId,
-        media_url: params.mediaUrl,
+        media_url: fallbackMediaUrl,
         media_type: params.mediaType,
+        expires_at: expiresAtIso,
       })
       .select('*')
       .single();
+
+    if (res.error) {
+      res = await supabase
+        .from('statuts')
+        .insert({
+          user_id: params.userId,
+          media_url: fallbackMediaUrl,
+          media_type: params.mediaType,
+        })
+        .select('*')
+        .single();
+    }
   }
 
   if (res.error) {

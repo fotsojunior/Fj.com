@@ -602,13 +602,28 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
           {(!activeStory.mediaType || activeStory.mediaType === 'text' || !safeMediaUrl) && (
             <div className="px-7 py-16 text-center space-y-4 max-w-sm">
-              <p className="text-xs font-semibold text-blue-300 uppercase tracking-wider">
+              <p className="text-xs font-semibold text-blue-200 uppercase tracking-wider">
                 {activeStory.category} · {activeStory.city}
               </p>
-              <h3 className="text-2xl font-extrabold text-white leading-snug">
-                {activeStory.title}
-              </h3>
-              <p className="text-base text-slate-100 leading-relaxed">{activeStory.caption}</p>
+              {activeStory.caption ? (
+                <>
+                  {activeStory.title &&
+                    !activeStory.title.startsWith('Statut de ') &&
+                    activeStory.title !== activeStory.caption &&
+                    !activeStory.caption.startsWith(activeStory.title) && (
+                      <h3 className="text-base font-bold text-blue-100 leading-snug">
+                        {activeStory.title}
+                      </h3>
+                    )}
+                  <p className="text-xl sm:text-2xl font-extrabold text-white leading-snug whitespace-pre-wrap break-words">
+                    {activeStory.caption}
+                  </p>
+                </>
+              ) : (
+                <h3 className="text-xl sm:text-2xl font-extrabold text-white leading-snug whitespace-pre-wrap break-words">
+                  {activeStory.title}
+                </h3>
+              )}
             </div>
           )}
 
@@ -633,12 +648,23 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
             isHoldPaused ? 'opacity-20' : 'opacity-100'
           }`}
         >
-          {(activeStory.mediaType === 'image' || activeStory.mediaType === 'video') && (
-            <div className="space-y-0.5 px-1">
-              <p className="text-sm font-bold text-white leading-snug">{activeStory.title}</p>
-              <p className="text-xs text-slate-200 line-clamp-2">{activeStory.caption}</p>
-            </div>
-          )}
+          {(activeStory.mediaType === 'image' || activeStory.mediaType === 'video') &&
+            (activeStory.caption ||
+              (activeStory.title && !activeStory.title.startsWith('Statut de '))) && (
+              <div className="space-y-0.5 px-1">
+                {activeStory.title &&
+                  !activeStory.title.startsWith('Statut de ') &&
+                  activeStory.title !== activeStory.caption &&
+                  !activeStory.caption.startsWith(activeStory.title) && (
+                    <p className="text-sm font-bold text-white leading-snug">{activeStory.title}</p>
+                  )}
+                {activeStory.caption && (
+                  <p className="text-xs sm:text-sm text-slate-100 line-clamp-3 whitespace-pre-wrap break-words">
+                    {activeStory.caption}
+                  </p>
+                )}
+              </div>
+            )}
 
           {/* Quick Follow / Contact / WhatsApp + Reply (hidden on user's own story) */}
           {isAuthor ? (

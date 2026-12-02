@@ -1,11 +1,48 @@
 -- =============================================================================
--- FJ Cameroun / FJ-Tech — Full Supabase SQL Schema (PostgreSQL + RLS + Realtime)
--- Run this script once in: Supabase Dashboard -> SQL Editor -> Run
+-- FJ Cameroun / FJ-Tech — Hardened Supabase SQL Schema (PostgreSQL + RLS)
+-- Idempotent script: safe to copy-paste and run repeatedly in Supabase SQL Editor.
 -- =============================================================================
 
 create extension if not exists pgcrypto;
 
--- 1. Extend existing profiles table
+-- -----------------------------------------------------------------------------
+-- 0. Admin Verification Helper (checks confirmed email in auth.users)
+-- -----------------------------------------------------------------------------
+create or replace function public.is_fj_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, auth
+as $$
+  select exists (
+    select 1
+    from auth.users u
+    where u.id = auth.uid()
+      and u.email_confirmed_at is not null
+      and lower(coalesce(u.email, '')) = 'fotsojunior756@gmail.com'
+  );
+$$;
+
+revoke all on function public.is_fj_admin() from public;
+grant execute on function public.is_fj_admin() to anon, authenticated;
+
+-- -----------------------------------------------------------------------------
+-- 1. Profiles & Safe Public Profiles View (no PII like email/phone exposed)
+-- -----------------------------------------------------------------------------
+create table if not exists public.profiles (
+  id uuid primary key references auth.users (id) on delete cascade,
+  email text default '',
+  full_name text default '',
+  avatar_url text default '',
+  role text default 'client',
+  phone text default '',
+  city text default 'Bertoua',
+  account_type text default 'client',
+  created_at timestamptz default now(),
+  updated_at timestamptz default now()
+);
+
 alter table public.profiles add column if not exists role text default 'client';
 alter table public.profiles add column if not exists phone text default '';
 alter table public.profiles add column if not exists city text default 'Bertoua';
@@ -15,21 +52,130 @@ alter table public.profiles add column if not exists updated_at timestamptz defa
 alter table public.profiles enable row level security;
 
 drop policy if exists "profiles_select_all" on public.profiles;
-create policy "profiles_select_all" on public.profiles
-  for select using (true);
+drop policy if exists "profiles_select_own_or_admin" on public.profiles;
+create policy "profiles_select_own_or_admin" on public.profiles
+  for select using (
+    auth.uid()::text = id::text
+    or public.is_fj_admin()
+  );
 
 drop policy if exists "profiles_insert_own" on public.profiles;
 create policy "profiles_insert_own" on public.profiles
-  for insert with check (auth.uid()::text = id::text);
+  for insert with check (
+    auth.uid()::text = id::text
+    and coalesce(role, 'client') in ('client', 'technician')
+    and coalesce(account_type, 'client') in ('client', 'technician')
+  );
 
 drop policy if exists "profiles_update_own" on public.profiles;
 create policy "profiles_update_own" on public.profiles
   for update using (
     auth.uid()::text = id::text
-    or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
+    or public.is_fj_admin()
+  )
+  with check (
+    (auth.uid()::text = id::text or public.is_fj_admin())
+    and coalesce(role, 'client') in ('client', 'technician')
+    and coalesce(account_type, 'client') in ('client', 'technician')
   );
 
--- 2. Technicians directory
+create or replace view public.public_profiles
+with (security_invoker = false) as
+select
+  id,
+  full_name,
+  avatar_url,
+  city,
+  account_type
+from public.profiles;
+
+grant select on public.public_profiles to anon, authenticated;
+
+-- -----------------------------------------------------------------------------
+-- 2. Feed Posts & 24h Statuts (migrated cleanly to Supabase)
+-- -----------------------------------------------------------------------------
+create table if not exists public.posts (
+  id uuid primary key default gen_random_uuid(),
+  user_id text not null,
+  caption text not null default '',
+  media_url text not null default '',
+  media_type text not null default 'text' check (media_type in ('video', 'image', 'text')),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_posts_created_at on public.posts (created_at desc);
+
+alter table public.posts enable row level security;
+
+drop policy if exists "posts_select_all" on public.posts;
+create policy "posts_select_all" on public.posts
+  for select using (true);
+
+drop policy if exists "posts_insert_own" on public.posts;
+create policy "posts_insert_own" on public.posts
+  for insert with check (
+    auth.uid()::text = user_id
+    and char_length(caption) <= 2000
+    and char_length(media_url) <= 1000
+  );
+
+drop policy if exists "posts_delete_own_or_admin" on public.posts;
+create policy "posts_delete_own_or_admin" on public.posts
+  for delete using (
+    auth.uid()::text = user_id
+    or public.is_fj_admin()
+  );
+
+create table if not exists public.statuts (
+  id uuid primary key default gen_random_uuid(),
+  user_id text not null,
+  media_url text not null default '',
+  media_type text not null default 'text' check (media_type in ('video', 'image', 'text')),
+  caption text not null default '',
+  title text not null default '',
+  city text not null default 'Cameroun',
+  category text not null default 'Statut 24 h',
+  accent_color text not null default '#2563EB',
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default (now() + interval '24 hours')
+);
+
+alter table public.statuts add column if not exists caption text not null default '';
+alter table public.statuts add column if not exists title text not null default '';
+alter table public.statuts add column if not exists city text not null default 'Cameroun';
+alter table public.statuts add column if not exists category text not null default 'Statut 24 h';
+alter table public.statuts add column if not exists accent_color text not null default '#2563EB';
+
+create index if not exists idx_statuts_expires_at on public.statuts (expires_at desc, created_at desc);
+
+alter table public.statuts enable row level security;
+
+drop policy if exists "statuts_select_all" on public.statuts;
+create policy "statuts_select_all" on public.statuts
+  for select using (true);
+
+drop policy if exists "statuts_insert_own" on public.statuts;
+create policy "statuts_insert_own" on public.statuts
+  for insert with check (
+    auth.uid()::text = user_id
+    and char_length(media_url) <= 1000
+    and char_length(coalesce(caption, '')) <= 1000
+    and char_length(coalesce(title, '')) <= 150
+    and char_length(coalesce(city, '')) <= 80
+    and char_length(coalesce(category, '')) <= 80
+    and char_length(coalesce(accent_color, '')) <= 20
+  );
+
+drop policy if exists "statuts_delete_own_or_admin" on public.statuts;
+create policy "statuts_delete_own_or_admin" on public.statuts
+  for delete using (
+    auth.uid()::text = user_id
+    or public.is_fj_admin()
+  );
+
+-- -----------------------------------------------------------------------------
+-- 3. Technicians Directory (protected verification badge & rating fields)
+-- -----------------------------------------------------------------------------
 create table if not exists public.technicians (
   id text primary key,
   uid text not null,
@@ -63,27 +209,55 @@ drop policy if exists "technicians_insert_own" on public.technicians;
 create policy "technicians_insert_own" on public.technicians
   for insert with check (
     auth.uid()::text = uid
-    and (
-      verified = false
-      or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
-    )
+    and id = uid
+    and (verified = false or public.is_fj_admin())
+    and review_count = 0
   );
 
 drop policy if exists "technicians_update_own_or_admin" on public.technicians;
 create policy "technicians_update_own_or_admin" on public.technicians
   for update using (
     auth.uid()::text = uid
-    or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
+    or public.is_fj_admin()
+  )
+  with check (
+    auth.uid()::text = uid
+    or public.is_fj_admin()
   );
 
 drop policy if exists "technicians_delete_admin" on public.technicians;
 create policy "technicians_delete_admin" on public.technicians
   for delete using (
     auth.uid()::text = uid
-    or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
+    or public.is_fj_admin()
   );
 
--- 3. Service requests (client_uid / technician_uid as text for legacy profile compatibility)
+create or replace function public.guard_technicians_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+begin
+  if not public.is_fj_admin() then
+    new.id := old.id;
+    new.uid := old.uid;
+    new.verified := old.verified;
+    new.rating := old.rating;
+    new.review_count := old.review_count;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_guard_technicians_update on public.technicians;
+create trigger trg_guard_technicians_update
+  before update on public.technicians
+  for each row execute function public.guard_technicians_update();
+
+-- -----------------------------------------------------------------------------
+-- 4. Service Requests (role-enforced state machine & immutable UIDs)
+-- -----------------------------------------------------------------------------
 create table if not exists public.service_requests (
   id uuid primary key default gen_random_uuid(),
   client_uid text not null,
@@ -113,7 +287,7 @@ create policy "service_requests_select_participant" on public.service_requests
   for select using (
     auth.uid()::text = client_uid
     or auth.uid()::text = technician_uid
-    or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
+    or public.is_fj_admin()
   );
 
 drop policy if exists "service_requests_insert_client" on public.service_requests;
@@ -122,6 +296,7 @@ create policy "service_requests_insert_client" on public.service_requests
     auth.uid()::text = client_uid
     and client_uid <> technician_uid
     and status = 'pending'
+    and estimated_budget_fcfa >= 0
   );
 
 drop policy if exists "service_requests_update_participant" on public.service_requests;
@@ -129,10 +304,70 @@ create policy "service_requests_update_participant" on public.service_requests
   for update using (
     auth.uid()::text = client_uid
     or auth.uid()::text = technician_uid
-    or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
+    or public.is_fj_admin()
+  )
+  with check (
+    auth.uid()::text = client_uid
+    or auth.uid()::text = technician_uid
+    or public.is_fj_admin()
   );
 
--- 4. In-app realtime notifications
+create or replace function public.guard_service_requests_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+declare
+  actor text := coalesce(auth.uid()::text, '');
+begin
+  if public.is_fj_admin() then
+    return new;
+  end if;
+
+  -- Lock immutable ownership and metadata fields
+  new.id := old.id;
+  new.client_uid := old.client_uid;
+  new.technician_uid := old.technician_uid;
+  new.created_at := old.created_at;
+
+  if old.status in ('completed', 'cancelled') then
+    raise exception 'Completed or cancelled service requests cannot be modified.';
+  end if;
+
+  if actor = old.client_uid then
+    -- Client may only cancel a pending request
+    if new.status <> old.status and not (old.status = 'pending' and new.status = 'cancelled') then
+      raise exception 'Client may only cancel a pending service request.';
+    end if;
+    new.response_note := old.response_note;
+  elsif actor = old.technician_uid then
+    -- Technician follows valid lifecycle transitions
+    if new.status <> old.status then
+      if not (
+        (old.status = 'pending' and new.status in ('accepted', 'cancelled'))
+        or (old.status = 'accepted' and new.status in ('in_progress', 'completed', 'cancelled'))
+        or (old.status = 'in_progress' and new.status in ('completed', 'cancelled'))
+      ) then
+        raise exception 'Invalid service request status transition.';
+      end if;
+    end if;
+  else
+    raise exception 'Unauthorized service request update.';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_guard_service_requests_update on public.service_requests;
+create trigger trg_guard_service_requests_update
+  before update on public.service_requests
+  for each row execute function public.guard_service_requests_update();
+
+-- -----------------------------------------------------------------------------
+-- 5. In-App Realtime Notifications (content immutable after send)
+-- -----------------------------------------------------------------------------
 create table if not exists public.notifications (
   id uuid primary key default gen_random_uuid(),
   recipient_uid text not null,
@@ -156,7 +391,7 @@ drop policy if exists "notifications_select_recipient" on public.notifications;
 create policy "notifications_select_recipient" on public.notifications
   for select using (
     auth.uid()::text = recipient_uid
-    or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
+    or public.is_fj_admin()
   );
 
 drop policy if exists "notifications_insert_sender" on public.notifications;
@@ -164,23 +399,59 @@ create policy "notifications_insert_sender" on public.notifications
   for insert with check (
     auth.uid()::text = sender_uid
     and sender_uid <> recipient_uid
+    and read = false
   );
 
 drop policy if exists "notifications_update_recipient" on public.notifications;
 create policy "notifications_update_recipient" on public.notifications
   for update using (
     auth.uid()::text = recipient_uid
-    or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
+    or public.is_fj_admin()
+  )
+  with check (
+    auth.uid()::text = recipient_uid
+    or public.is_fj_admin()
   );
 
 drop policy if exists "notifications_delete_recipient" on public.notifications;
 create policy "notifications_delete_recipient" on public.notifications
   for delete using (
     auth.uid()::text = recipient_uid
-    or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
+    or public.is_fj_admin()
   );
 
--- 5. Direct FJ messaging
+create or replace function public.guard_notifications_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+begin
+  if not public.is_fj_admin() then
+    new.id := old.id;
+    new.recipient_uid := old.recipient_uid;
+    new.sender_uid := old.sender_uid;
+    new.sender_name := old.sender_name;
+    new.sender_avatar_url := old.sender_avatar_url;
+    new.type := old.type;
+    new.title := old.title;
+    new.body := old.body;
+    new.context_title := old.context_title;
+    new.related_id := old.related_id;
+    new.created_at := old.created_at;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_guard_notifications_update on public.notifications;
+create trigger trg_guard_notifications_update
+  before update on public.notifications
+  for each row execute function public.guard_notifications_update();
+
+-- -----------------------------------------------------------------------------
+-- 6. Direct FJ Messaging
+-- -----------------------------------------------------------------------------
 create table if not exists public.fj_messages (
   id uuid primary key default gen_random_uuid(),
   sender_uid text not null,
@@ -203,7 +474,7 @@ create policy "fj_messages_select_participant" on public.fj_messages
   for select using (
     auth.uid()::text = sender_uid
     or auth.uid()::text = recipient_uid
-    or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
+    or public.is_fj_admin()
   );
 
 drop policy if exists "fj_messages_insert_sender" on public.fj_messages;
@@ -211,9 +482,13 @@ create policy "fj_messages_insert_sender" on public.fj_messages
   for insert with check (
     auth.uid()::text = sender_uid
     and sender_uid <> recipient_uid
+    and char_length(trim(text)) >= 1
+    and char_length(text) <= 1500
   );
 
--- 6. Follows, Favorites, and Reviews
+-- -----------------------------------------------------------------------------
+-- 7. Follows, Favorites, and Reviews
+-- -----------------------------------------------------------------------------
 create table if not exists public.follows (
   id text primary key,
   follower_uid text not null,
@@ -232,7 +507,7 @@ create policy "follows_select_participant" on public.follows
   for select using (
     auth.uid()::text = follower_uid
     or auth.uid()::text = target_tech_id
-    or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
+    or public.is_fj_admin()
   );
 
 drop policy if exists "follows_insert_own" on public.follows;
@@ -293,9 +568,18 @@ create policy "reviews_select_all" on public.reviews
 
 drop policy if exists "reviews_insert_own" on public.reviews;
 create policy "reviews_insert_own" on public.reviews
-  for insert with check (auth.uid()::text = author_uid);
+  for insert with check (
+    auth.uid()::text = author_uid
+    and author_uid <> technician_id
+    and exists (
+      select 1 from public.technicians t
+      where t.id = technician_id or t.uid = technician_id
+    )
+  );
 
--- 7. Shops, Boutique Products, and Orders
+-- -----------------------------------------------------------------------------
+-- 8. Shops, Boutique Products, and Orders
+-- -----------------------------------------------------------------------------
 create table if not exists public.shops (
   id uuid primary key default gen_random_uuid(),
   owner_uid text not null,
@@ -318,13 +602,15 @@ drop policy if exists "shops_select_all" on public.shops;
 create policy "shops_select_all" on public.shops for select using (true);
 
 drop policy if exists "shops_insert_own" on public.shops;
-create policy "shops_insert_own" on public.shops for insert with check (auth.uid()::text = owner_uid);
+create policy "shops_insert_own" on public.shops
+  for insert with check (auth.uid()::text = owner_uid);
 
 drop policy if exists "shops_delete_own_or_admin" on public.shops;
-create policy "shops_delete_own_or_admin" on public.shops for delete using (
-  auth.uid()::text = owner_uid
-  or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
-);
+create policy "shops_delete_own_or_admin" on public.shops
+  for delete using (
+    auth.uid()::text = owner_uid
+    or public.is_fj_admin()
+  );
 
 create table if not exists public.boutique_items (
   id uuid primary key default gen_random_uuid(),
@@ -352,13 +638,22 @@ drop policy if exists "boutique_items_select_all" on public.boutique_items;
 create policy "boutique_items_select_all" on public.boutique_items for select using (true);
 
 drop policy if exists "boutique_items_insert_own" on public.boutique_items;
-create policy "boutique_items_insert_own" on public.boutique_items for insert with check (auth.uid()::text = owner_uid);
+create policy "boutique_items_insert_own" on public.boutique_items
+  for insert with check (
+    auth.uid()::text = owner_uid
+    and price_fcfa >= 0
+    and exists (
+      select 1 from public.shops s
+      where s.id::text = shop_id and s.owner_uid = auth.uid()::text
+    )
+  );
 
 drop policy if exists "boutique_items_delete_own_or_admin" on public.boutique_items;
-create policy "boutique_items_delete_own_or_admin" on public.boutique_items for delete using (
-  auth.uid()::text = owner_uid
-  or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
-);
+create policy "boutique_items_delete_own_or_admin" on public.boutique_items
+  for delete using (
+    auth.uid()::text = owner_uid
+    or public.is_fj_admin()
+  );
 
 create table if not exists public.orders (
   id uuid primary key default gen_random_uuid(),
@@ -377,21 +672,60 @@ create table if not exists public.orders (
 alter table public.orders enable row level security;
 
 drop policy if exists "orders_select_own_or_admin" on public.orders;
-create policy "orders_select_own_or_admin" on public.orders for select using (
-  auth.uid()::text = buyer_uid
-  or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
-);
+create policy "orders_select_own_or_admin" on public.orders
+  for select using (
+    auth.uid()::text = buyer_uid
+    or public.is_fj_admin()
+  );
 
 drop policy if exists "orders_insert_own" on public.orders;
-create policy "orders_insert_own" on public.orders for insert with check (auth.uid()::text = buyer_uid);
+create policy "orders_insert_own" on public.orders
+  for insert with check (
+    auth.uid()::text = buyer_uid
+    and status = 'pending'
+    and total_fcfa >= 0
+  );
 
 drop policy if exists "orders_update_own_or_admin" on public.orders;
-create policy "orders_update_own_or_admin" on public.orders for update using (
-  auth.uid()::text = buyer_uid
-  or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
-);
+create policy "orders_update_own_or_admin" on public.orders
+  for update using (
+    auth.uid()::text = buyer_uid
+    or public.is_fj_admin()
+  )
+  with check (
+    public.is_fj_admin()
+    or (auth.uid()::text = buyer_uid and status in ('pending', 'cancelled'))
+  );
 
--- 8. Partner Companies and Quotes
+create or replace function public.guard_orders_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+begin
+  if not public.is_fj_admin() then
+    new.id := old.id;
+    new.buyer_uid := old.buyer_uid;
+    new.item_titles := old.item_titles;
+    new.total_fcfa := old.total_fcfa;
+    new.created_at := old.created_at;
+    if new.status <> old.status and not (old.status = 'pending' and new.status = 'cancelled') then
+      raise exception 'Buyers may only cancel pending orders.';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_guard_orders_update on public.orders;
+create trigger trg_guard_orders_update
+  before update on public.orders
+  for each row execute function public.guard_orders_update();
+
+-- -----------------------------------------------------------------------------
+-- 9. Partner Companies and Quotes
+-- -----------------------------------------------------------------------------
 create table if not exists public.companies (
   id uuid primary key default gen_random_uuid(),
   owner_uid text not null,
@@ -418,13 +752,18 @@ drop policy if exists "companies_select_all" on public.companies;
 create policy "companies_select_all" on public.companies for select using (true);
 
 drop policy if exists "companies_insert_own" on public.companies;
-create policy "companies_insert_own" on public.companies for insert with check (auth.uid()::text = owner_uid);
+create policy "companies_insert_own" on public.companies
+  for insert with check (
+    auth.uid()::text = owner_uid
+    and starting_budget_fcfa >= 0
+  );
 
 drop policy if exists "companies_delete_own_or_admin" on public.companies;
-create policy "companies_delete_own_or_admin" on public.companies for delete using (
-  auth.uid()::text = owner_uid
-  or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
-);
+create policy "companies_delete_own_or_admin" on public.companies
+  for delete using (
+    auth.uid()::text = owner_uid
+    or public.is_fj_admin()
+  );
 
 create table if not exists public.quotes (
   id uuid primary key default gen_random_uuid(),
@@ -444,20 +783,27 @@ create table if not exists public.quotes (
 alter table public.quotes enable row level security;
 
 drop policy if exists "quotes_select_own_or_admin" on public.quotes;
-create policy "quotes_select_own_or_admin" on public.quotes for select using (
-  auth.uid()::text = client_uid
-  or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
-);
+create policy "quotes_select_own_or_admin" on public.quotes
+  for select using (
+    auth.uid()::text = client_uid
+    or public.is_fj_admin()
+  );
 
 drop policy if exists "quotes_insert_own" on public.quotes;
-create policy "quotes_insert_own" on public.quotes for insert with check (auth.uid()::text = client_uid);
+create policy "quotes_insert_own" on public.quotes
+  for insert with check (
+    auth.uid()::text = client_uid
+    and status = 'pending'
+  );
 
 drop policy if exists "quotes_update_admin" on public.quotes;
-create policy "quotes_update_admin" on public.quotes for update using (
-  lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
-);
+create policy "quotes_update_admin" on public.quotes
+  for update using (public.is_fj_admin())
+  with check (public.is_fj_admin());
 
--- 9. Post Likes and Comments
+-- -----------------------------------------------------------------------------
+-- 10. Post Likes and Comments
+-- -----------------------------------------------------------------------------
 create table if not exists public.video_likes (
   id text primary key,
   video_id text not null,
@@ -471,10 +817,12 @@ drop policy if exists "video_likes_select_all" on public.video_likes;
 create policy "video_likes_select_all" on public.video_likes for select using (true);
 
 drop policy if exists "video_likes_insert_own" on public.video_likes;
-create policy "video_likes_insert_own" on public.video_likes for insert with check (auth.uid()::text = user_uid);
+create policy "video_likes_insert_own" on public.video_likes
+  for insert with check (auth.uid()::text = user_uid);
 
 drop policy if exists "video_likes_delete_own" on public.video_likes;
-create policy "video_likes_delete_own" on public.video_likes for delete using (auth.uid()::text = user_uid);
+create policy "video_likes_delete_own" on public.video_likes
+  for delete using (auth.uid()::text = user_uid);
 
 create table if not exists public.video_comments (
   id uuid primary key default gen_random_uuid(),
@@ -492,15 +840,23 @@ drop policy if exists "video_comments_select_all" on public.video_comments;
 create policy "video_comments_select_all" on public.video_comments for select using (true);
 
 drop policy if exists "video_comments_insert_own" on public.video_comments;
-create policy "video_comments_insert_own" on public.video_comments for insert with check (auth.uid()::text = author_uid);
+create policy "video_comments_insert_own" on public.video_comments
+  for insert with check (
+    auth.uid()::text = author_uid
+    and char_length(trim(text)) >= 1
+    and char_length(text) <= 800
+  );
 
 drop policy if exists "video_comments_delete_own_or_admin" on public.video_comments;
-create policy "video_comments_delete_own_or_admin" on public.video_comments for delete using (
-  auth.uid()::text = author_uid
-  or lower(coalesce(auth.jwt() ->> 'email', '')) = 'fotsojunior756@gmail.com'
-);
+create policy "video_comments_delete_own_or_admin" on public.video_comments
+  for delete using (
+    auth.uid()::text = author_uid
+    or public.is_fj_admin()
+  );
 
--- 10. Web Push Subscriptions (background notifications on Vercel)
+-- -----------------------------------------------------------------------------
+-- 11. Web Push Subscriptions
+-- -----------------------------------------------------------------------------
 create table if not exists public.push_subscriptions (
   id uuid primary key default gen_random_uuid(),
   user_id text not null,
@@ -524,18 +880,64 @@ create policy "push_subscriptions_insert_own" on public.push_subscriptions
 
 drop policy if exists "push_subscriptions_update_own" on public.push_subscriptions;
 create policy "push_subscriptions_update_own" on public.push_subscriptions
-  for update using (auth.uid()::text = user_id);
+  for update using (auth.uid()::text = user_id)
+  with check (auth.uid()::text = user_id);
 
 drop policy if exists "push_subscriptions_delete_own" on public.push_subscriptions;
 create policy "push_subscriptions_delete_own" on public.push_subscriptions
   for delete using (auth.uid()::text = user_id);
 
--- 11. Enable Realtime on interactive tables (ignore duplicates)
+-- -----------------------------------------------------------------------------
+-- 12. Supabase Storage Bucket & Policies (fj-tech-media)
+-- -----------------------------------------------------------------------------
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'fj-tech-media',
+  'fj-tech-media',
+  true,
+  26214400,
+  array['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm']
+)
+on conflict (id) do update
+set
+  public = excluded.public,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "fj_tech_media_public_read" on storage.objects;
+create policy "fj_tech_media_public_read" on storage.objects
+  for select using (bucket_id = 'fj-tech-media');
+
+drop policy if exists "fj_tech_media_auth_insert_own" on storage.objects;
+create policy "fj_tech_media_auth_insert_own" on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'fj-tech-media'
+    and (storage.foldername(name))[1] in ('posts', 'statuts', 'uploads')
+    and (storage.foldername(name))[2] = auth.uid()::text
+  );
+
+drop policy if exists "fj_tech_media_delete_own_or_admin" on storage.objects;
+create policy "fj_tech_media_delete_own_or_admin" on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'fj-tech-media'
+    and (
+      (storage.foldername(name))[2] = auth.uid()::text
+      or public.is_fj_admin()
+    )
+  );
+
+-- -----------------------------------------------------------------------------
+-- 13. Enable Realtime on interactive tables (ignore duplicates)
+-- -----------------------------------------------------------------------------
 do $$
 declare
   tbl text;
 begin
   foreach tbl in array array[
+    'posts',
+    'statuts',
     'service_requests',
     'notifications',
     'fj_messages',

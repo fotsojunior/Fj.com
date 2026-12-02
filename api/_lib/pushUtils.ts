@@ -1,15 +1,16 @@
 import net from 'node:net';
-import * as webpush from 'web-push';
 
 export interface ServerlessRequest {
   method?: string;
   headers: Record<string, string | string[] | undefined>;
   body?: unknown;
+  [Symbol.asyncIterator]?: () => AsyncIterator<Buffer | string>;
 }
 
 export interface ServerlessResponse {
-  status: (code: number) => ServerlessResponse;
-  json: (data: unknown) => void;
+  statusCode?: number;
+  status?: (code: number) => ServerlessResponse;
+  json?: (data: unknown) => void;
   setHeader: (name: string, value: string) => void;
   end: (chunk?: unknown) => void;
 }
@@ -41,6 +42,92 @@ export const ALLOWED_PUSH_TYPES = new Set([
   'video_comment',
 ]);
 
+const TRUSTED_PUSH_EXACT_HOSTS = new Set([
+  'fcm.googleapis.com',
+  'android.googleapis.com',
+  'updates.push.services.mozilla.com',
+  'push.services.mozilla.com',
+  'web.push.apple.com',
+]);
+
+const TRUSTED_PUSH_HOST_SUFFIXES = [
+  '.fcm.googleapis.com',
+  '.push.services.mozilla.com',
+  '.push.apple.com',
+  '.notify.windows.com',
+];
+
+export function stripControlChars(raw: unknown, maxLen = 240): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen);
+}
+
+export function sendJson(
+  res: ServerlessResponse,
+  statusCode: number,
+  payload: Record<string, unknown>
+): void {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  const statusFn = res.status;
+  if (typeof statusFn === 'function') {
+    const chained = statusFn.call(res, statusCode);
+    if (chained && typeof chained.json === 'function') {
+      chained.json(payload);
+      return;
+    }
+  }
+  res.statusCode = statusCode;
+  res.end(JSON.stringify(payload));
+}
+
+export async function parseJsonBody(
+  req: ServerlessRequest
+): Promise<Record<string, unknown>> {
+  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+    return req.body as Record<string, unknown>;
+  }
+  if (typeof req.body === 'string') {
+    try {
+      const parsed = JSON.parse(req.body);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
+  if (Buffer.isBuffer(req.body)) {
+    try {
+      const parsed = JSON.parse(req.body.toString('utf-8'));
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
+  if (typeof req[Symbol.asyncIterator] === 'function') {
+    try {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      for await (const chunk of req as AsyncIterable<Buffer | string>) {
+        const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+        total += buf.length;
+        if (total > 64 * 1024) break;
+        chunks.push(buf);
+      }
+      if (chunks.length > 0) {
+        const raw = Buffer.concat(chunks).toString('utf-8').trim();
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+        }
+      }
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
 export function getVapidConfig(): {
   publicKey: string;
   privateKey: string;
@@ -59,15 +146,8 @@ export function getVapidConfig(): {
   return { publicKey, privateKey, subject };
 }
 
-export function configureWebPush(): { publicKey: string } | null {
-  const cfg = getVapidConfig();
-  if (!cfg) return null;
-  webpush.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
-  return { publicKey: cfg.publicKey };
-}
-
 export function getBearerToken(req: ServerlessRequest): string {
-  const raw = req.headers.authorization || req.headers.Authorization;
+  const raw = req.headers?.authorization || req.headers?.Authorization;
   const header = Array.isArray(raw) ? raw[0] || '' : raw || '';
   return header.startsWith('Bearer ') ? header.slice(7).trim() : '';
 }
@@ -123,6 +203,11 @@ function isPrivateOrDisallowedIp(ip: string): boolean {
   return false;
 }
 
+export function isTrustedPushHost(host: string): boolean {
+  if (TRUSTED_PUSH_EXACT_HOSTS.has(host)) return true;
+  return TRUSTED_PUSH_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+}
+
 export function isSafePushEndpoint(rawUrl: string): boolean {
   if (!rawUrl || rawUrl.length > 1500) return false;
   try {
@@ -143,6 +228,9 @@ export function isSafePushEndpoint(rawUrl: string): boolean {
     if (net.isIP(host) && isPrivateOrDisallowedIp(host)) {
       return false;
     }
+    if (!isTrustedPushHost(host)) {
+      return false;
+    }
     return true;
   } catch {
     return false;
@@ -151,12 +239,13 @@ export function isSafePushEndpoint(rawUrl: string): boolean {
 
 export function sanitizeNotificationPath(rawUrl: unknown): string {
   if (typeof rawUrl !== 'string') return '/';
-  const cleaned = rawUrl.trim().slice(0, 240);
+  const cleaned = stripControlChars(rawUrl, 240);
   if (
     !cleaned.startsWith('/') ||
     cleaned.startsWith('//') ||
-    cleaned.includes('\\') ||
-    /[\r\n\0]/.test(cleaned)
+    cleaned.startsWith('/api/') ||
+    cleaned === '/api' ||
+    cleaned.includes('\\')
   ) {
     return '/';
   }
@@ -173,18 +262,85 @@ function getSupabaseRestHeaders(userToken?: string): Record<string, string> {
   };
 }
 
+export async function verifyPushNotificationContext(params: {
+  senderUid: string;
+  recipientUid: string;
+  type: string;
+  relatedId: string;
+}): Promise<{ allowed: boolean; verifiedSenderName: string }> {
+  if (!SUPABASE_SERVICE_ROLE_KEY) {
+    return { allowed: true, verifiedSenderName: '' };
+  }
+
+  const headers = getSupabaseRestHeaders();
+  let verifiedSenderName = '';
+
+  try {
+    const profileResp = await fetch(
+      `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(
+        params.senderUid
+      )}&select=full_name&limit=1`,
+      { headers }
+    );
+    if (profileResp.ok) {
+      const profiles = (await profileResp.json()) as Array<{ full_name?: string }>;
+      verifiedSenderName = stripControlChars(profiles?.[0]?.full_name || '', 80);
+    }
+  } catch {
+    // Non-fatal profile lookup failure
+  }
+
+  try {
+    if (params.type === 'video_comment') {
+      const commentFilter = params.relatedId
+        ? `author_uid=eq.${encodeURIComponent(params.senderUid)}&video_id=eq.${encodeURIComponent(
+            params.relatedId
+          )}&select=id&limit=1`
+        : `author_uid=eq.${encodeURIComponent(params.senderUid)}&select=id&limit=1`;
+      const commentResp = await fetch(
+        `${SUPABASE_URL}/rest/v1/video_comments?${commentFilter}`,
+        { headers }
+      );
+      if (commentResp.ok) {
+        const rows = (await commentResp.json()) as Array<{ id?: string }>;
+        return { allowed: Array.isArray(rows) && rows.length > 0, verifiedSenderName };
+      }
+      return { allowed: false, verifiedSenderName };
+    }
+
+    const notifResp = await fetch(
+      `${SUPABASE_URL}/rest/v1/notifications?sender_uid=eq.${encodeURIComponent(
+        params.senderUid
+      )}&recipient_uid=eq.${encodeURIComponent(params.recipientUid)}&select=id&limit=1`,
+      { headers }
+    );
+    if (notifResp.ok) {
+      const rows = (await notifResp.json()) as Array<{ id?: string }>;
+      return { allowed: Array.isArray(rows) && rows.length > 0, verifiedSenderName };
+    }
+  } catch {
+    return { allowed: false, verifiedSenderName };
+  }
+
+  return { allowed: false, verifiedSenderName };
+}
+
 export async function listUserPushSubscriptions(
   userId: string,
   userToken?: string
 ): Promise<StoredPushSubRow[]> {
   if (!SUPABASE_SERVICE_ROLE_KEY && !userToken) return [];
-  const url = `${SUPABASE_URL}/rest/v1/push_subscriptions?user_id=eq.${encodeURIComponent(
-    userId
-  )}&select=endpoint,p256dh,auth,updated_at&order=updated_at.desc&limit=10`;
-  const resp = await fetch(url, { headers: getSupabaseRestHeaders(userToken) });
-  if (!resp.ok) return [];
-  const rows = (await resp.json()) as StoredPushSubRow[];
-  return Array.isArray(rows) ? rows.filter((r) => isSafePushEndpoint(r.endpoint)) : [];
+  try {
+    const url = `${SUPABASE_URL}/rest/v1/push_subscriptions?user_id=eq.${encodeURIComponent(
+      userId
+    )}&select=endpoint,p256dh,auth,updated_at&order=updated_at.desc&limit=10`;
+    const resp = await fetch(url, { headers: getSupabaseRestHeaders(userToken) });
+    if (!resp.ok) return [];
+    const rows = (await resp.json()) as StoredPushSubRow[];
+    return Array.isArray(rows) ? rows.filter((r) => isSafePushEndpoint(r.endpoint)) : [];
+  } catch {
+    return [];
+  }
 }
 
 export async function upsertUserPushSubscription(
@@ -192,32 +348,36 @@ export async function upsertUserPushSubscription(
   sub: { endpoint: string; p256dh: string; auth: string },
   userToken: string
 ): Promise<{ ok: boolean; error?: string }> {
-  const url = `${SUPABASE_URL}/rest/v1/push_subscriptions?on_conflict=endpoint`;
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: {
-      ...getSupabaseRestHeaders(userToken),
-      Prefer: 'resolution=merge-duplicates,return=minimal',
-    },
-    body: JSON.stringify({
-      user_id: userId,
-      endpoint: sub.endpoint,
-      p256dh: sub.p256dh,
-      auth: sub.auth,
-      updated_at: new Date().toISOString(),
-    }),
-  });
-  if (!resp.ok) {
-    const errText = await resp.text().catch(() => '');
-    return {
-      ok: false,
-      error:
-        errText.includes('PGRST205') || errText.includes('push_subscriptions')
-          ? 'Table push_subscriptions manquante dans Supabase.'
-          : 'Impossible d’enregistrer cet appareil dans Supabase.',
-    };
+  try {
+    const url = `${SUPABASE_URL}/rest/v1/push_subscriptions?on_conflict=endpoint`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        ...getSupabaseRestHeaders(userToken),
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify({
+        user_id: userId,
+        endpoint: sub.endpoint,
+        p256dh: sub.p256dh,
+        auth: sub.auth,
+        updated_at: new Date().toISOString(),
+      }),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      return {
+        ok: false,
+        error:
+          errText.includes('PGRST205') || errText.includes('push_subscriptions')
+            ? 'Table push_subscriptions manquante dans Supabase.'
+            : 'Impossible d’enregistrer cet appareil dans Supabase.',
+      };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Erreur réseau lors de l’enregistrement push.' };
   }
-  return { ok: true };
 }
 
 export async function deleteUserPushSubscription(
@@ -241,6 +401,13 @@ export async function deliverPushRows(
   userToken?: string
 ): Promise<{ sent: number; pruned: number }> {
   if (subs.length === 0) return { sent: 0, pruned: 0 };
+  const cfg = getVapidConfig();
+  if (!cfg) return { sent: 0, pruned: 0 };
+
+  const webpushMod = await import('web-push');
+  const wp = (webpushMod as unknown as { default?: typeof webpushMod }).default ?? webpushMod;
+  wp.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
+
   const serialized = JSON.stringify(payload);
   let sent = 0;
   const expiredEndpoints: string[] = [];
@@ -248,7 +415,7 @@ export async function deliverPushRows(
   await Promise.all(
     subs.map(async (sub) => {
       try {
-        await webpush.sendNotification(
+        await wp.sendNotification(
           {
             endpoint: sub.endpoint,
             keys: { p256dh: sub.p256dh, auth: sub.auth },

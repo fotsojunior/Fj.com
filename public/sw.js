@@ -1,5 +1,5 @@
 /* FJ Cameroun Service Worker — Offline Shell Cache + Real-Time Web Push */
-const CACHE_NAME = 'fj-cameroun-shell-v4';
+const CACHE_NAME = 'fj-cameroun-shell-v5';
 const MAX_SHELL_CACHE_ENTRIES = 80;
 const DB_NAME = 'fj_bg_sync_db';
 const DB_VERSION = 1;
@@ -149,16 +149,27 @@ self.addEventListener('push', (event) => {
 
       const title =
         typeof payload.title === 'string' && payload.title.trim()
-          ? payload.title.trim().slice(0, 120)
+          ? payload.title.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 120)
           : 'FJ Cameroun';
       const body =
         typeof payload.body === 'string' && payload.body.trim()
-          ? payload.body.trim().slice(0, 240)
+          ? payload.body.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 240)
           : 'Nouvelle activité sur votre compte FJ Cameroun.';
-      const rawUrl = typeof payload.url === 'string' && payload.url.startsWith('/') ? payload.url : '/';
+      const candidateUrl =
+        typeof payload.url === 'string'
+          ? payload.url.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 240)
+          : '/';
+      const rawUrl =
+        candidateUrl.startsWith('/') &&
+        !candidateUrl.startsWith('//') &&
+        !candidateUrl.startsWith('/api/') &&
+        candidateUrl !== '/api' &&
+        !candidateUrl.includes('\\')
+          ? candidateUrl
+          : '/';
       const tag =
         typeof payload.tag === 'string' && payload.tag.trim()
-          ? payload.tag.trim().slice(0, 96)
+          ? payload.tag.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 96)
           : `fj-push-${payload.type || 'alert'}-${payload.relatedId || Date.now()}`;
       const forceShow = Boolean(payload.forceShow);
 
@@ -196,8 +207,18 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const notifData = (event.notification && event.notification.data) || {};
+  const candidateTarget =
+    typeof notifData.url === 'string'
+      ? notifData.url.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 240)
+      : '/';
   const targetUrl =
-    typeof notifData.url === 'string' && notifData.url.startsWith('/') ? notifData.url : '/';
+    candidateTarget.startsWith('/') &&
+    !candidateTarget.startsWith('//') &&
+    !candidateTarget.startsWith('/api/') &&
+    candidateTarget !== '/api' &&
+    !candidateTarget.includes('\\')
+      ? candidateTarget
+      : '/';
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (windowClients) => {

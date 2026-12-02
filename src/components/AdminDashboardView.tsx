@@ -1,16 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import type { AppUser as User } from '../lib/supabase';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  updateDoc,
-} from 'firebase/firestore';
+import { supabase, type AppUser as User } from '../lib/supabase';
 import {
   Activity,
   BadgeCheck,
@@ -45,11 +34,9 @@ import {
 } from 'lucide-react';
 import { formatFcfa } from '../data/cameroonData';
 import { ADMIN_EMAIL, isAuthorizedAdminUser } from '../lib/admin';
-import { auth as firebaseAuth, db, isFirestoreOfflineError } from '../lib/firebase';
 import {
   deleteSupabasePost,
   deleteSupabaseStatut,
-  fetchSupabaseProfiles,
 } from '../lib/supabase';
 import {
   deleteSupabaseTableRow,
@@ -79,7 +66,6 @@ import type {
   StoryItem,
   TechnicianProfile,
   UserAccount,
-  UserUsageRecord,
   VideoComment,
   VideoLike,
   VideoPost,
@@ -138,7 +124,6 @@ interface MergedUserRow {
   city: string;
   avatarUrl: string;
   accountType: 'client' | 'technician';
-  usage: UserUsageRecord | null;
   technician: TechnicianProfile | null;
   isOnline: boolean;
   todaySeconds: number;
@@ -252,10 +237,8 @@ function AdminDashboardContent({
   const [section, setSection] = useState<AdminSection>('overview');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  // Admin-only real-time collections
+  // Admin-only real-time Supabase collections
   const [supabaseProfiles, setSupabaseProfiles] = useState<UserAccount[]>([]);
-  const [adminUsers, setAdminUsers] = useState<UserAccount[]>([]);
-  const [usageRecords, setUsageRecords] = useState<UserUsageRecord[]>([]);
   const [serviceRequests, setServiceRequests] = useState<ServiceRequest[]>([]);
   const [orders, setOrders] = useState<BoutiqueOrder[]>([]);
   const [quotes, setQuotes] = useState<CompanyQuote[]>([]);
@@ -284,281 +267,62 @@ function AdminDashboardContent({
 
   useEffect(() => {
     let active = true;
-    const loadProfiles = async () => {
-      const profiles = await fetchSupabaseProfiles(250);
-      if (!active) return;
-      setSupabaseProfiles(
-        profiles.map((p) => ({
-          uid: p.id,
-          displayName: p.full_name || p.email || 'Membre FJ',
-          email: p.email || '',
-          phone: '',
-          city: 'Bertoua',
-          accountType: 'client',
-          avatarUrl: p.avatar_url || '',
-          createdAt: p.created_at,
-          updatedAt: p.updated_at,
-        }))
-      );
-      const snap = await fetchAdminSupabaseSnapshot();
-      if (!active) return;
-      setServiceRequests(snap.serviceRequests);
-      setOrders(snap.orders);
-      setQuotes(snap.quotes);
-      setMessages(snap.messages);
-      setFollows(snap.follows);
-      setLoadingAdminData(false);
+    const loadSnapshot = async () => {
+      try {
+        const snap = await fetchAdminSupabaseSnapshot();
+        if (!active) return;
+        setSupabaseProfiles(snap.users);
+        setServiceRequests(snap.serviceRequests);
+        setOrders(snap.orders);
+        setQuotes(snap.quotes);
+        setMessages(snap.messages);
+        setFollows(snap.follows);
+      } finally {
+        if (active) setLoadingAdminData(false);
+      }
     };
-    void loadProfiles();
+    void loadSnapshot();
+
+    const adminChannel = supabase
+      .channel('fj-admin-realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
+        void loadSnapshot();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'service_requests' }, () => {
+        void loadSnapshot();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
+        void loadSnapshot();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'quotes' }, () => {
+        void loadSnapshot();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'fj_messages' }, () => {
+        void loadSnapshot();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'follows' }, () => {
+        void loadSnapshot();
+      })
+      .subscribe();
+
     const timer = window.setInterval(() => {
-      void loadProfiles();
+      void loadSnapshot();
     }, 20_000);
+
     return () => {
       active = false;
       window.clearInterval(timer);
+      void supabase.removeChannel(adminChannel);
     };
-  }, []);
-
-  useEffect(() => {
-    if (!firebaseAuth.currentUser || firebaseAuth.currentUser.uid !== currentUser.uid) {
-      setLoadingAdminData(false);
-      return;
-    }
-
-    let hydratedCount = 0;
-    const markHydrated = () => {
-      hydratedCount += 1;
-      if (hydratedCount >= 2) {
-        setLoadingAdminData(false);
-      }
-    };
-
-    const unsubUsers = onSnapshot(
-      query(collection(db, 'users'), limit(250)),
-      (snap) => {
-        setAdminUsers(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              uid: String(data.uid || d.id),
-              displayName: String(data.displayName || ''),
-              email: String(data.email || ''),
-              phone: String(data.phone || ''),
-              city: String(data.city || 'Bertoua'),
-              accountType: data.accountType === 'technician' ? 'technician' : 'client',
-              avatarUrl: String(data.avatarUrl || ''),
-              createdAt: data.createdAt,
-              updatedAt: data.updatedAt,
-            };
-          })
-        );
-        markHydrated();
-      },
-      (err) => {
-        markHydrated();
-        if (!isFirestoreOfflineError(err)) {
-          console.error('Admin users listener error:', err);
-        }
-      }
-    );
-
-    const unsubUsage = onSnapshot(
-      query(collection(db, 'userUsage'), orderBy('lastActiveAt', 'desc'), limit(250)),
-      (snap) => {
-        setUsageRecords(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              uid: String(data.uid || d.id),
-              displayName: String(data.displayName || ''),
-              email: String(data.email || ''),
-              avatarUrl: String(data.avatarUrl || ''),
-              city: String(data.city || 'Bertoua'),
-              totalSeconds: Math.max(0, Number(data.totalSeconds || 0)),
-              todaySeconds: Math.max(0, Number(data.todaySeconds || 0)),
-              todayDateKey: String(data.todayDateKey || ''),
-              sessionCount: Math.max(1, Number(data.sessionCount || 1)),
-              currentTab: String(data.currentTab || 'accueil'),
-              deviceType: data.deviceType === 'mobile' ? 'mobile' : 'desktop',
-              lastActiveAt: data.lastActiveAt,
-              createdAt: data.createdAt,
-              updatedAt: data.updatedAt,
-            };
-          })
-        );
-        markHydrated();
-      },
-      (err) => {
-        markHydrated();
-        if (!isFirestoreOfflineError(err)) {
-          console.error('Admin userUsage listener error:', err);
-        }
-      }
-    );
-
-    const unsubRequests = onSnapshot(
-      query(collection(db, 'serviceRequests'), orderBy('createdAt', 'desc'), limit(150)),
-      (snap) => {
-        setServiceRequests(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              clientUid: String(data.clientUid || ''),
-              clientName: String(data.clientName || ''),
-              clientPhone: String(data.clientPhone || ''),
-              technicianUid: String(data.technicianUid || ''),
-              technicianName: String(data.technicianName || ''),
-              category: String(data.category || ''),
-              city: String(data.city || ''),
-              neighborhood: String(data.neighborhood || ''),
-              description: String(data.description || ''),
-              preferredDate: String(data.preferredDate || ''),
-              estimatedBudgetFcfa: Number(data.estimatedBudgetFcfa || 0),
-              status: (data.status as ServiceRequest['status']) || 'pending',
-              responseNote: data.responseNote ? String(data.responseNote) : undefined,
-              createdAt: data.createdAt,
-              updatedAt: data.updatedAt,
-            };
-          })
-        );
-      },
-      (err) => {
-        if (!isFirestoreOfflineError(err)) console.error('Admin requests listener error:', err);
-      }
-    );
-
-    const unsubOrders = onSnapshot(
-      query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(150)),
-      (snap) => {
-        setOrders(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              buyerUid: String(data.buyerUid || ''),
-              buyerName: String(data.buyerName || ''),
-              buyerPhone: String(data.buyerPhone || ''),
-              city: String(data.city || ''),
-              deliveryAddress: String(data.deliveryAddress || ''),
-              itemTitles: Array.isArray(data.itemTitles) ? data.itemTitles.map(String) : [],
-              totalFcfa: Number(data.totalFcfa || 0),
-              status: (data.status as BoutiqueOrder['status']) || 'pending',
-              createdAt: data.createdAt,
-              updatedAt: data.updatedAt,
-            };
-          })
-        );
-      },
-      (err) => {
-        if (!isFirestoreOfflineError(err)) console.error('Admin orders listener error:', err);
-      }
-    );
-
-    const unsubQuotes = onSnapshot(
-      query(collection(db, 'quotes'), orderBy('createdAt', 'desc'), limit(150)),
-      (snap) => {
-        setQuotes(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              clientUid: String(data.clientUid || ''),
-              clientName: String(data.clientName || ''),
-              clientPhone: String(data.clientPhone || ''),
-              companyId: String(data.companyId || ''),
-              companyName: String(data.companyName || ''),
-              city: String(data.city || ''),
-              projectType: String(data.projectType || ''),
-              details: String(data.details || ''),
-              status: (data.status as CompanyQuote['status']) || 'pending',
-              createdAt: data.createdAt,
-              updatedAt: data.updatedAt,
-            };
-          })
-        );
-      },
-      (err) => {
-        if (!isFirestoreOfflineError(err)) console.error('Admin quotes listener error:', err);
-      }
-    );
-
-    const unsubMessages = onSnapshot(
-      query(collection(db, 'fjMessages'), orderBy('createdAt', 'desc'), limit(150)),
-      (snap) => {
-        setMessages(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              senderUid: String(data.senderUid || ''),
-              senderName: String(data.senderName || ''),
-              senderAvatarUrl: String(data.senderAvatarUrl || ''),
-              recipientUid: String(data.recipientUid || ''),
-              recipientName: String(data.recipientName || ''),
-              contextTitle: String(data.contextTitle || ''),
-              text: String(data.text || ''),
-              createdAt: data.createdAt,
-            };
-          })
-        );
-      },
-      (err) => {
-        if (!isFirestoreOfflineError(err)) console.error('Admin messages listener error:', err);
-      }
-    );
-
-    const unsubFollows = onSnapshot(
-      query(collection(db, 'follows'), limit(300)),
-      (snap) => {
-        setFollows(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              followerUid: String(data.followerUid || ''),
-              targetTechId: String(data.targetTechId || ''),
-              targetName: String(data.targetName || ''),
-              followerName: String(data.followerName || ''),
-              followerAvatarUrl: String(data.followerAvatarUrl || ''),
-              targetAvatarUrl: String(data.targetAvatarUrl || ''),
-              createdAt: data.createdAt,
-            };
-          })
-        );
-      },
-      (err) => {
-        if (!isFirestoreOfflineError(err)) console.error('Admin follows listener error:', err);
-      }
-    );
-
-    return () => {
-      unsubUsers();
-      unsubUsage();
-      unsubRequests();
-      unsubOrders();
-      unsubQuotes();
-      unsubMessages();
-      unsubFollows();
-    };
-  }, []);
+  }, [currentUser.uid]);
 
   const todayKey = getLocalDateKey(new Date(nowMs));
 
-  // Merge all users known across Supabase profiles, Firestore users, userUsage, technicians, and publications
+  // Merge all users known across Supabase profiles, technicians, and publications
   const mergedUsers = useMemo<MergedUserRow[]>(() => {
     const userMap = new Map<string, UserAccount>();
     for (const u of supabaseProfiles) {
       userMap.set(u.uid, u);
-    }
-    for (const u of adminUsers) {
-      const existing = userMap.get(u.uid);
-      userMap.set(u.uid, existing ? { ...existing, ...u } : u);
-    }
-
-    const usageMap = new Map<string, UserUsageRecord>();
-    for (const u of usageRecords) {
-      usageMap.set(u.uid, u);
     }
 
     const techMap = new Map<string, TechnicianProfile>();
@@ -617,7 +381,6 @@ function AdminDashboardContent({
 
     const allUids = new Set<string>([
       ...userMap.keys(),
-      ...usageMap.keys(),
       ...techMap.keys(),
       ...postsCountByUid.keys(),
       ...storiesCountByUid.keys(),
@@ -628,7 +391,6 @@ function AdminDashboardContent({
     const rows: MergedUserRow[] = [];
     for (const uid of allUids) {
       const acct = userMap.get(uid) || null;
-      const usage = usageMap.get(uid) || null;
       const tech = techMap.get(uid) || null;
 
       const sampleVideo = remoteVideos.find((v) => v.authorUid === uid);
@@ -637,19 +399,17 @@ function AdminDashboardContent({
 
       const displayName =
         acct?.displayName ||
-        usage?.displayName ||
         tech?.name ||
         sampleVideo?.authorName ||
         sampleStory?.authorName ||
         sampleShop?.ownerName ||
         'Membre FJ';
 
-      const email = acct?.email || usage?.email || '—';
+      const email = acct?.email || '—';
       const phone = acct?.phone || tech?.whatsappPhone || sampleShop?.whatsappPhone || '';
-      const city = acct?.city || usage?.city || tech?.city || sampleVideo?.city || 'Cameroun';
+      const city = acct?.city || tech?.city || sampleVideo?.city || 'Cameroun';
       const avatarUrl =
         acct?.avatarUrl ||
-        usage?.avatarUrl ||
         tech?.avatarUrl ||
         sampleVideo?.authorAvatarUrl ||
         sampleStory?.authorAvatarUrl ||
@@ -664,9 +424,8 @@ function AdminDashboardContent({
       const totalPublications =
         postsCount + storiesCount + shopsCount + productsCount + companiesCount + (tech ? 1 : 0);
 
-      const isOnline = usage ? isUserOnlineNow(usage.lastActiveAt, nowMs) : false;
-      const todaySeconds = usage && usage.todayDateKey === todayKey ? usage.todaySeconds : 0;
-      const totalSeconds = usage?.totalSeconds || 0;
+      const lastActiveTs = acct?.updatedAt || acct?.createdAt;
+      const isOnline = lastActiveTs ? isUserOnlineNow(lastActiveTs, nowMs) : false;
 
       rows.push({
         uid,
@@ -676,15 +435,14 @@ function AdminDashboardContent({
         city,
         avatarUrl,
         accountType: tech || acct?.accountType === 'technician' ? 'technician' : 'client',
-        usage,
         technician: tech,
         isOnline,
-        todaySeconds,
-        totalSeconds,
-        sessionCount: usage?.sessionCount || 0,
-        currentTab: usage?.currentTab || '—',
-        deviceType: usage?.deviceType || 'desktop',
-        lastActiveMs: getTimestampMillis(usage?.lastActiveAt),
+        todaySeconds: 0,
+        totalSeconds: 0,
+        sessionCount: acct ? 1 : 0,
+        currentTab: 'accueil',
+        deviceType: 'mobile',
+        lastActiveMs: getTimestampMillis(lastActiveTs),
         postsCount,
         storiesCount,
         shopsCount,
@@ -693,15 +451,13 @@ function AdminDashboardContent({
         commentsCount,
         totalPublications,
         followersCount: followersCountByUid.get(uid) || 0,
-        createdAtMs: getTimestampMillis(acct?.createdAt || usage?.createdAt),
+        createdAtMs: getTimestampMillis(acct?.createdAt),
       });
     }
 
     return rows;
   }, [
     supabaseProfiles,
-    adminUsers,
-    usageRecords,
     allTechnicians,
     remoteVideos,
     remoteStories,
@@ -711,7 +467,6 @@ function AdminDashboardContent({
     videoComments,
     follows,
     nowMs,
-    todayKey,
   ]);
 
   const kpis = useMemo(() => {
@@ -1064,12 +819,6 @@ function AdminDashboardContent({
     setBusyActionKey(key);
     try {
       await toggleSupabaseTechnicianVerified(tech.id, !tech.verified);
-      if (firebaseAuth.currentUser?.uid === currentUser.uid) {
-        await updateDoc(doc(db, 'technicians', tech.id), {
-          verified: !tech.verified,
-          updatedAt: serverTimestamp(),
-        }).catch(() => {});
-      }
       onNotify(
         !tech.verified
           ? `${tech.name} est maintenant marqué comme technicien vérifié.`
@@ -1106,9 +855,6 @@ function AdminDashboardContent({
           videoComments: 'video_comments',
         } as const;
         await deleteSupabaseTableRow(tableMap[collectionName], docId);
-        if (firebaseAuth.currentUser?.uid === currentUser.uid) {
-          await deleteDoc(doc(db, collectionName, docId)).catch(() => {});
-        }
       }
       setPendingDeleteKey(null);
       onNotify(`Élément supprimé : ${label}`);
@@ -1602,8 +1348,8 @@ function AdminDashboardContent({
                                 : 'bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300'
                             }`}
                           >
-                            {selectedUser.usage
-                              ? formatRelativeActivity(selectedUser.usage.lastActiveAt, nowMs)
+                            {selectedUser.lastActiveMs
+                              ? formatRelativeActivity(selectedUser.lastActiveMs, nowMs)
                               : 'Aucune session mesurée'}
                           </span>
                         </div>
@@ -1780,7 +1526,7 @@ function AdminDashboardContent({
                                       : 'text-slate-600 dark:text-slate-300'
                                   }`}
                                 >
-                                  {u.usage ? formatRelativeActivity(u.usage.lastActiveAt, nowMs) : 'Hors ligne'}
+                                  {u.lastActiveMs ? formatRelativeActivity(u.lastActiveMs, nowMs) : 'Hors ligne'}
                                 </span>
                               </div>
                               <p className="text-[11px] text-slate-500 dark:text-slate-400">

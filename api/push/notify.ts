@@ -1,95 +1,128 @@
 import {
   ALLOWED_PUSH_TYPES,
   authenticateSupabaseRequest,
-  configureWebPush,
   deliverPushRows,
+  getVapidConfig,
   listUserPushSubscriptions,
+  parseJsonBody,
   sanitizeNotificationPath,
+  sendJson,
+  stripControlChars,
   SUPABASE_SERVICE_ROLE_KEY,
+  verifyPushNotificationContext,
   type ServerlessRequest,
   type ServerlessResponse,
-} from '../_lib/pushUtils';
+} from '../_lib/pushUtils.js';
+
+const notifyRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkNotifyBurstLimit(uid: string): boolean {
+  const now = Date.now();
+  const bucket = notifyRateBuckets.get(uid);
+  if (!bucket || bucket.resetAt <= now) {
+    if (notifyRateBuckets.size > 1000) {
+      for (const [k, v] of notifyRateBuckets.entries()) {
+        if (v.resetAt <= now) notifyRateBuckets.delete(k);
+      }
+    }
+    notifyRateBuckets.set(uid, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  bucket.count += 1;
+  return bucket.count <= 40;
+}
 
 export default async function handler(
   req: ServerlessRequest,
   res: ServerlessResponse
 ): Promise<void> {
-  if (req.method !== 'POST') {
-    res.status(405).json({ error: 'Méthode non autorisée.' });
-    return;
+  try {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'Méthode non autorisée.' });
+      return;
+    }
+
+    const auth = await authenticateSupabaseRequest(req);
+    if (!auth) {
+      sendJson(res, 401, { error: 'Session invalide ou expirée.' });
+      return;
+    }
+
+    if (!checkNotifyBurstLimit(auth.uid)) {
+      sendJson(res, 429, { error: 'Trop de notifications envoyées.' });
+      return;
+    }
+
+    const pushConfigured = getVapidConfig();
+    if (!pushConfigured) {
+      sendJson(res, 503, { error: 'Service push non configuré (clés VAPID manquantes).' });
+      return;
+    }
+
+    const body = (await parseJsonBody(req)) as {
+      recipientUid?: unknown;
+      type?: unknown;
+      title?: unknown;
+      body?: unknown;
+      url?: unknown;
+      tag?: unknown;
+      relatedId?: unknown;
+      senderName?: unknown;
+    };
+
+    const recipientUid = typeof body.recipientUid === 'string' ? body.recipientUid.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(recipientUid) || recipientUid === auth.uid) {
+      sendJson(res, 400, { error: 'Destinataire invalide.' });
+      return;
+    }
+
+    const type = typeof body.type === 'string' ? body.type.trim() : '';
+    if (!ALLOWED_PUSH_TYPES.has(type)) {
+      sendJson(res, 400, { error: 'Type de notification non reconnu.' });
+      return;
+    }
+
+    if (!SUPABASE_SERVICE_ROLE_KEY) {
+      sendJson(res, 200, { ok: true, sent: 0, pruned: 0 });
+      return;
+    }
+
+    const relatedId = stripControlChars(body.relatedId, 128);
+    const contextCheck = await verifyPushNotificationContext({
+      senderUid: auth.uid,
+      recipientUid,
+      type,
+      relatedId,
+    });
+    if (!contextCheck.allowed) {
+      sendJson(res, 403, { error: 'Notification non autorisée.' });
+      return;
+    }
+
+    const title = stripControlChars(body.title, 120) || 'FJ Cameroun';
+    const notifBody = stripControlChars(body.body, 240) || 'Nouvelle activité sur FJ Cameroun.';
+    const url = sanitizeNotificationPath(body.url);
+    const senderName = contextCheck.verifiedSenderName || stripControlChars(body.senderName, 80);
+    const rawTag = stripControlChars(body.tag, 96).replace(/[^a-zA-Z0-9_.:-]/g, '-');
+    const tag =
+      rawTag ||
+      (relatedId ? `fj-push-${type}-${relatedId}` : `fj-push-${type}-${Date.now()}`);
+
+    const subs = await listUserPushSubscriptions(recipientUid);
+    const result = await deliverPushRows(recipientUid, subs, {
+      type,
+      title,
+      body: notifBody,
+      url,
+      tag,
+      relatedId,
+      senderUid: auth.uid,
+      senderName,
+    });
+
+    sendJson(res, 200, { ok: true, ...result });
+  } catch (err) {
+    console.error('push notify error:', err);
+    sendJson(res, 500, { error: 'Erreur lors de la notification push.' });
   }
-
-  const auth = await authenticateSupabaseRequest(req);
-  if (!auth) {
-    res.status(401).json({ error: 'Session invalide ou expirée.' });
-    return;
-  }
-
-  const pushConfigured = configureWebPush();
-  if (!pushConfigured) {
-    res.status(503).json({ error: 'Service push non configuré (clés VAPID manquantes).' });
-    return;
-  }
-
-  const body = (req.body || {}) as {
-    recipientUid?: unknown;
-    type?: unknown;
-    title?: unknown;
-    body?: unknown;
-    url?: unknown;
-    tag?: unknown;
-    relatedId?: unknown;
-    senderName?: unknown;
-  };
-
-  const recipientUid = typeof body.recipientUid === 'string' ? body.recipientUid.trim() : '';
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(recipientUid) || recipientUid === auth.uid) {
-    res.status(400).json({ error: 'Destinataire invalide.' });
-    return;
-  }
-
-  const type = typeof body.type === 'string' ? body.type.trim() : '';
-  if (!ALLOWED_PUSH_TYPES.has(type)) {
-    res.status(400).json({ error: 'Type de notification non reconnu.' });
-    return;
-  }
-
-  if (!SUPABASE_SERVICE_ROLE_KEY) {
-    res.status(200).json({ ok: true, sent: 0, pruned: 0 });
-    return;
-  }
-
-  const title =
-    typeof body.title === 'string' && body.title.trim()
-      ? body.title.trim().slice(0, 120)
-      : 'FJ Cameroun';
-  const notifBody =
-    typeof body.body === 'string' && body.body.trim()
-      ? body.body.trim().slice(0, 240)
-      : 'Nouvelle activité sur FJ Cameroun.';
-  const url = sanitizeNotificationPath(body.url);
-  const relatedId =
-    typeof body.relatedId === 'string' ? body.relatedId.trim().slice(0, 128) : '';
-  const senderName =
-    typeof body.senderName === 'string' ? body.senderName.trim().slice(0, 80) : '';
-  const tag =
-    typeof body.tag === 'string' && body.tag.trim()
-      ? body.tag.trim().slice(0, 96)
-      : relatedId
-        ? `fj-push-${type}-${relatedId}`
-        : `fj-push-${type}-${Date.now()}`;
-
-  const subs = await listUserPushSubscriptions(recipientUid);
-  const result = await deliverPushRows(recipientUid, subs, {
-    type,
-    title,
-    body: notifBody,
-    url,
-    tag,
-    relatedId,
-    senderUid: auth.uid,
-    senderName,
-  });
-
-  res.status(200).json({ ok: true, ...result });
 }

@@ -18,22 +18,6 @@ const SUPABASE_URL = (
 const SUPABASE_ANON_KEY =
   process.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_cMKlwo4n16Iag8M3wJdgSA_8xIN0gKO';
 
-const firebaseConfigPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-let cachedFirebaseApiKey: string | null = null;
-function getFirebaseApiKey(): string {
-  if (cachedFirebaseApiKey) return cachedFirebaseApiKey;
-  try {
-    if (!fs.existsSync(firebaseConfigPath)) return '';
-    const parsed = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8')) as {
-      apiKey?: string;
-    };
-    cachedFirebaseApiKey = parsed.apiKey || '';
-    return cachedFirebaseApiKey;
-  } catch {
-    return '';
-  }
-}
-
 interface AuthenticatedRequest extends Request {
   authUid?: string;
 }
@@ -95,44 +79,6 @@ async function verifySupabaseAccessToken(accessToken: string): Promise<{ uid: st
   }
 }
 
-async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string } | null> {
-  const apiKey = getFirebaseApiKey();
-  if (!apiKey || !idToken) return null;
-
-  const tokenHash = crypto
-    .createHash('sha256')
-    .update(`fb:${idToken}`)
-    .digest('hex');
-  const cached = verifiedTokenCache.get(tokenHash);
-  if (cached && cached.expiresAt > Date.now()) {
-    return { uid: cached.uid };
-  }
-
-  try {
-    const resp = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
-        apiKey
-      )}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      }
-    );
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as {
-      users?: Array<{ localId?: string; emailVerified?: boolean }>;
-    };
-    const user = data.users?.[0];
-    if (!user?.localId || !user.emailVerified) return null;
-
-    cacheVerifiedToken(tokenHash, user.localId);
-    return { uid: user.localId };
-  } catch {
-    return null;
-  }
-}
-
 async function requireAppAuth(
   req: AuthenticatedRequest,
   res: Response,
@@ -146,8 +92,7 @@ async function requireAppAuth(
       return;
     }
 
-    const verified =
-      (await verifySupabaseAccessToken(token)) ?? (await verifyFirebaseIdToken(token));
+    const verified = await verifySupabaseAccessToken(token);
     if (!verified) {
       res.status(401).json({ error: 'Session invalide ou expirée.' });
       return;
@@ -257,6 +202,26 @@ function isPrivateOrDisallowedIp(ip: string): boolean {
   return false;
 }
 
+const TRUSTED_PUSH_EXACT_HOSTS = new Set([
+  'fcm.googleapis.com',
+  'android.googleapis.com',
+  'updates.push.services.mozilla.com',
+  'push.services.mozilla.com',
+  'web.push.apple.com',
+]);
+
+const TRUSTED_PUSH_HOST_SUFFIXES = [
+  '.fcm.googleapis.com',
+  '.push.services.mozilla.com',
+  '.push.apple.com',
+  '.notify.windows.com',
+];
+
+function stripControlChars(raw: unknown, maxLen = 240): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen);
+}
+
 function isSafePushEndpoint(rawUrl: string): boolean {
   if (!rawUrl || rawUrl.length > 1500) return false;
   try {
@@ -277,6 +242,12 @@ function isSafePushEndpoint(rawUrl: string): boolean {
     if (net.isIP(host) && isPrivateOrDisallowedIp(host)) {
       return false;
     }
+    if (
+      !TRUSTED_PUSH_EXACT_HOSTS.has(host) &&
+      !TRUSTED_PUSH_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))
+    ) {
+      return false;
+    }
     return true;
   } catch {
     return false;
@@ -285,12 +256,13 @@ function isSafePushEndpoint(rawUrl: string): boolean {
 
 function sanitizeNotificationPath(rawUrl: unknown): string {
   if (typeof rawUrl !== 'string') return '/';
-  const cleaned = rawUrl.trim().slice(0, 240);
+  const cleaned = stripControlChars(rawUrl, 240);
   if (
     !cleaned.startsWith('/') ||
     cleaned.startsWith('//') ||
-    cleaned.includes('\\') ||
-    /[\r\n\0]/.test(cleaned)
+    cleaned.startsWith('/api/') ||
+    cleaned === '/api' ||
+    cleaned.includes('\\')
   ) {
     return '/';
   }
@@ -459,6 +431,27 @@ async function startServer() {
     };
   }
 
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+      const originHeader = req.headers.origin;
+      const hostHeader = String(req.headers.host || '').toLowerCase();
+      if (typeof originHeader === 'string' && originHeader.trim() && hostHeader) {
+        try {
+          const parsedOrigin = new URL(originHeader);
+          if (parsedOrigin.host.toLowerCase() !== hostHeader) {
+            res.status(403).json({ error: 'Origine de requête non autorisée.' });
+            return;
+          }
+        } catch {
+          res.status(403).json({ error: 'Origine de requête invalide.' });
+          return;
+        }
+      }
+    }
+    next();
+  });
+
   app.use('/api', createRateLimiter(240, 60_000));
 
   // Consent-gated lightweight audience event endpoint (zero PII stored)
@@ -625,25 +618,16 @@ async function startServer() {
         return;
       }
 
-      const title =
-        typeof body.title === 'string' && body.title.trim()
-          ? body.title.trim().slice(0, 120)
-          : 'FJ Cameroun';
+      const title = stripControlChars(body.title, 120) || 'FJ Cameroun';
       const notifBody =
-        typeof body.body === 'string' && body.body.trim()
-          ? body.body.trim().slice(0, 240)
-          : 'Nouvelle activité sur FJ Cameroun.';
+        stripControlChars(body.body, 240) || 'Nouvelle activité sur FJ Cameroun.';
       const url = sanitizeNotificationPath(body.url);
-      const relatedId =
-        typeof body.relatedId === 'string' ? body.relatedId.trim().slice(0, 128) : '';
-      const senderName =
-        typeof body.senderName === 'string' ? body.senderName.trim().slice(0, 80) : '';
+      const relatedId = stripControlChars(body.relatedId, 128);
+      const senderName = stripControlChars(body.senderName, 80);
+      const rawTag = stripControlChars(body.tag, 96).replace(/[^a-zA-Z0-9_.:-]/g, '-');
       const tag =
-        typeof body.tag === 'string' && body.tag.trim()
-          ? body.tag.trim().slice(0, 96)
-          : relatedId
-            ? `fj-push-${type}-${relatedId}`
-            : `fj-push-${type}-${Date.now()}`;
+        rawTag ||
+        (relatedId ? `fj-push-${type}-${relatedId}` : `fj-push-${type}-${Date.now()}`);
 
       const result = await deliverPushToUser(recipientUid, {
         type,
