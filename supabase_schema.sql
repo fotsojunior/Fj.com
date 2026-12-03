@@ -43,6 +43,9 @@ create table if not exists public.profiles (
   updated_at timestamptz default now()
 );
 
+alter table public.profiles add column if not exists email text default '';
+alter table public.profiles add column if not exists full_name text default '';
+alter table public.profiles add column if not exists avatar_url text default '';
 alter table public.profiles add column if not exists role text default 'client';
 alter table public.profiles add column if not exists phone text default '';
 alter table public.profiles add column if not exists city text default 'Bertoua';
@@ -397,7 +400,21 @@ create table if not exists public.notifications (
   created_at timestamptz default now()
 );
 
-alter table public.notifications drop constraint if exists notifications_type_check;
+do $$
+declare
+  c_name text;
+begin
+  for c_name in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.notifications'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) ilike '%type%'
+  loop
+    execute format('alter table public.notifications drop constraint if exists %I', c_name);
+  end loop;
+end $$;
+
 alter table public.notifications add constraint notifications_type_check check (
   type in (
     'message',

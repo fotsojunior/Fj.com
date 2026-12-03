@@ -55,6 +55,7 @@ import type {
   ShopStorefront,
   UserAccount,
 } from '../types';
+import { AdBanner } from './AdBanner';
 import type { LightboxPhoto } from './PhotoLightboxModal';
 import { SocialShareBar } from './SocialShareBar';
 import { StoryAvatarVisual } from './StoryAvatarVisual';
@@ -75,6 +76,7 @@ interface BoutiqueViewProps {
   onNotify: (msg: string) => void;
   onOpenPhotos: (photos: LightboxPhoto[], initialIndex: number) => void;
   onOpenChat: (target: ChatTarget) => void;
+  onProductPublished?: (productTitle: string, shopName: string) => void;
 }
 
 export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
@@ -93,6 +95,7 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
   onNotify,
   onOpenPhotos,
   onOpenChat,
+  onProductPublished,
 }) => {
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('Toutes');
@@ -550,6 +553,7 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
       setProductDesc('');
       setAddProductOpen(false);
       onNotify(`Produit ajouté à « ${chosenShop.name} » !`);
+      onProductPublished?.(cleanTitle, chosenShop.name);
     } catch (error) {
       setProductErrorMsg(
         error instanceof Error ? error.message : 'Impossible de publier le produit pour le moment.'
@@ -1006,7 +1010,7 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredProducts.map((product) => {
+          {filteredProducts.map((product, prodIdx) => {
             const photos = (product.imageUrls || []).map(sanitizeMediaUrl).filter(Boolean);
             const activePhotoIdx = Math.min(
               activePhotoIndexByProduct[product.id] || 0,
@@ -1025,8 +1029,8 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
             };
 
             return (
+              <React.Fragment key={product.id}>
               <article
-                key={product.id}
                 ref={(el) => {
                   productCardRefs.current[product.id] = el;
                 }}
@@ -1290,6 +1294,14 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
                   </div>
                 </div>
               </article>
+              {(prodIdx + 1) % 5 === 0 && (
+                <AdBanner
+                  slotId={import.meta.env.VITE_ADSENSE_FEED_SLOT}
+                  variant="feed"
+                  className="col-span-full"
+                />
+              )}
+              </React.Fragment>
             );
           })}
         </div>

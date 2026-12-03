@@ -39,6 +39,7 @@ import {
 } from '../lib/validation';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
 import type { ChatTarget, CompanyListing, UserAccount } from '../types';
+import { AdBanner } from './AdBanner';
 import type { LightboxPhoto } from './PhotoLightboxModal';
 import { SocialShareBar } from './SocialShareBar';
 import { StoryAvatarVisual } from './StoryAvatarVisual';
@@ -56,6 +57,7 @@ interface EntreprisesViewProps {
   onNotify: (msg: string) => void;
   onOpenPhotos: (photos: LightboxPhoto[], initialIndex: number) => void;
   onOpenChat: (target: ChatTarget) => void;
+  onCompanyPublished?: (companyName: string) => void;
 }
 
 export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
@@ -71,6 +73,7 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
   onNotify,
   onOpenPhotos,
   onOpenChat,
+  onCompanyPublished,
 }) => {
   const [selectedCity, setSelectedCity] = useState('Toutes les villes');
   const [detailCompany, setDetailCompany] = useState<CompanyListing | null>(null);
@@ -377,6 +380,7 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
       setCompDesc('');
       setPartnerModalOpen(false);
       onNotify(`${cleanName} est maintenant visible dans les Entreprises partenaires !`);
+      onCompanyPublished?.(cleanName);
     } catch (error) {
       setCompError(
         error instanceof Error
@@ -444,9 +448,9 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filteredCompanies.map((company) => (
+          {filteredCompanies.map((company, compIdx) => (
+            <React.Fragment key={company.id}>
             <article
-              key={company.id}
               className="bg-white border border-slate-200 hover:border-blue-400 dark:bg-[#122449] dark:border-white/10 dark:hover:border-blue-400/50 rounded-2xl p-5 flex flex-col justify-between gap-4 transition-colors shadow-sm dark:shadow-none"
             >
               <div className="space-y-3">
@@ -653,6 +657,14 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
                 </div>
               </div>
             </article>
+            {(compIdx + 1) % 5 === 0 && (
+              <AdBanner
+                slotId={import.meta.env.VITE_ADSENSE_FEED_SLOT}
+                variant="feed"
+                className="col-span-full"
+              />
+            )}
+            </React.Fragment>
           ))}
         </div>
       )}

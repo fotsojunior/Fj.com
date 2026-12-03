@@ -35,6 +35,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { AdBanner } from './components/AdBanner';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { FjChatModal } from './components/FjChatModal';
 import { FloatingHelpWidget } from './components/FloatingHelpWidget';
@@ -48,6 +49,7 @@ import {
   NotificationsPanel,
 } from './components/NotificationsPanel';
 import { PhotoLightboxModal, type LightboxPhoto } from './components/PhotoLightboxModal';
+import { PostPublishModal } from './components/PostPublishModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { CategoryIcon, StoryAvatarVisual } from './components/StoryAvatarVisual';
 import { StoryViewerModal, type StoryGroup } from './components/StoryViewerModal';
@@ -61,6 +63,10 @@ import {
   reopenCookieConsentBanner,
   trackAnalyticsEvent,
 } from './lib/consentAnalytics';
+import {
+  consumePostPublishAdEligibility,
+  type PostPublishModalData,
+} from './lib/adsense';
 import {
   createSupabasePost,
   createSupabaseStatut,
@@ -131,7 +137,8 @@ import { getTimestampMillis, playNotificationChime } from './lib/notifications';
 import {
   dispatchBackgroundPushNotification,
   ensureWebPushSubscribed,
-  isWebPushSupported,
+  isNotificationPermissionSupported,
+  requestSystemNotificationPermission,
   showLocalSystemNotification,
 } from './lib/pushNotifications';
 import type {
@@ -573,8 +580,15 @@ export default function App() {
     suggestedRate?: number;
   } | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [postPublishData, setPostPublishData] = useState<PostPublishModalData | null>(null);
   const [publishTasks, setPublishTasks] = useState<BackgroundPublishTask[]>([]);
   const [activeMediaUploadCount, setActiveMediaUploadCount] = useState(0);
+
+  const triggerPostPublishScreen = useCallback((data: PostPublishModalData) => {
+    if (consumePostPublishAdEligibility()) {
+      setPostPublishData(data);
+    }
+  }, []);
 
   const resultsSectionRef = useRef<HTMLDivElement | null>(null);
   const liveAlertTimerRef = useRef<number | null>(null);
@@ -1235,6 +1249,11 @@ export default function App() {
               cancelFn: undefined,
             }));
             showToast('Publication texte publiée dans le fil !');
+            triggerPostPublishScreen({
+              kind: 'post',
+              title: safeTitle,
+              subtitle: `Votre publication (${safeCategory} · ${safeCity}) est maintenant en ligne.`,
+            });
             schedulePublishTaskDismiss(taskId, 4000);
           } catch (error) {
             if (
@@ -1372,6 +1391,11 @@ export default function App() {
             showToast(
               `${safePhotoUrls.length} photo${safePhotoUrls.length > 1 ? 's' : ''} publiée${safePhotoUrls.length > 1 ? 's' : ''} dans le fil !`
             );
+            triggerPostPublishScreen({
+              kind: 'post',
+              title: safeTitle,
+              subtitle: `${safePhotoUrls.length} photo${safePhotoUrls.length > 1 ? 's' : ''} publiée${safePhotoUrls.length > 1 ? 's' : ''} dans le fil FJ Cameroun.`,
+            });
             schedulePublishTaskDismiss(taskId, 4500);
           } catch (error) {
             if (
@@ -1655,6 +1679,11 @@ export default function App() {
                 cancelFn: undefined,
               }));
               showToast('Votre vidéo de démonstration a été publiée !');
+              triggerPostPublishScreen({
+                kind: 'post',
+                title: safeTitle,
+                subtitle: `Votre vidéo (${safeCategory} · ${safeCity}) est visible dans le fil.`,
+              });
               schedulePublishTaskDismiss(taskId, 4500);
             } catch (error) {
               if (
@@ -1725,6 +1754,7 @@ export default function App() {
       refreshSupabasePosts,
       schedulePublishTaskDismiss,
       showToast,
+      triggerPostPublishScreen,
       updatePublishTask,
     ]
   );
@@ -2083,6 +2113,11 @@ export default function App() {
                 cancelFn: undefined,
               }));
               showToast('Votre statut a été publié (visible pendant 24 h).');
+              triggerPostPublishScreen({
+                kind: 'statut',
+                title: safeTitle,
+                subtitle: `Votre statut (${safeCategory} · ${safeCity}) reste visible pendant 24 heures.`,
+              });
               schedulePublishTaskDismiss(taskId, 4500);
             } catch (error) {
               if (
@@ -2153,6 +2188,7 @@ export default function App() {
       refreshSupabaseStatuts,
       schedulePublishTaskDismiss,
       showToast,
+      triggerPostPublishScreen,
       updatePublishTask,
     ]
   );
@@ -2174,6 +2210,7 @@ export default function App() {
   useBackHandler(chatTarget !== null, () => setChatTarget(null));
   useBackHandler(notificationsOpen, () => setNotificationsOpen(false));
   useBackHandler(lightboxState !== null, () => setLightboxState(null));
+  useBackHandler(postPublishData !== null, () => setPostPublishData(null));
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -3367,7 +3404,92 @@ export default function App() {
     void markAllSupabaseNotificationsRead(matchingUnread.map((n) => n.id)).catch(() => {});
   }, [currentUser, chatTarget, notifications]);
 
-  // Automatic silent system notification registration (zero manual "Activer" step)
+  // Automatic notification permission request right on app open (with seamless user-gesture fallback for Safari/Firefox)
+  useEffect(() => {
+    if (!isNotificationPermissionSupported()) return;
+    if (Notification.permission !== 'default') return;
+
+    try {
+      if (sessionStorage.getItem(AUTO_NOTIF_PROMPT_SESSION_KEY) === '1') {
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    let cancelled = false;
+    let cleanupListeners: (() => void) | null = null;
+
+    const markPromptHandled = () => {
+      try {
+        sessionStorage.setItem(AUTO_NOTIF_PROMPT_SESSION_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
+    };
+
+    const syncIfGranted = (perm: string) => {
+      if (perm === 'granted' && currentUserRef.current) {
+        void ensureWebPushSubscribed(currentUserRef.current, false).catch(() => {});
+      }
+    };
+
+    const attachGestureFallback = () => {
+      if (cancelled || Notification.permission !== 'default') return;
+      const handleFirstGesture = () => {
+        if (cleanupListeners) {
+          cleanupListeners();
+          cleanupListeners = null;
+        }
+        markPromptHandled();
+        void requestSystemNotificationPermission()
+          .then(syncIfGranted)
+          .catch(() => {});
+      };
+
+      window.addEventListener('click', handleFirstGesture, { capture: true, once: true });
+      window.addEventListener('touchend', handleFirstGesture, { capture: true, once: true, passive: true });
+      window.addEventListener('keydown', handleFirstGesture, { capture: true, once: true });
+
+      cleanupListeners = () => {
+        window.removeEventListener('click', handleFirstGesture, true);
+        window.removeEventListener('touchend', handleFirstGesture, true);
+        window.removeEventListener('keydown', handleFirstGesture, true);
+      };
+    };
+
+    const startedAt = Date.now();
+    void requestSystemNotificationPermission()
+      .then((perm) => {
+        if (cancelled) return;
+        if (perm === 'granted' || perm === 'denied') {
+          markPromptHandled();
+          syncIfGranted(perm);
+          return;
+        }
+        // Browser silently blocked unprompted call (Safari/Firefox require user gesture) -> trigger automatically on first interaction
+        if (Date.now() - startedAt < 250) {
+          attachGestureFallback();
+        } else {
+          markPromptHandled();
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          attachGestureFallback();
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (cleanupListeners) {
+        cleanupListeners();
+        cleanupListeners = null;
+      }
+    };
+  }, []);
+
+  // Automatic silent system notification registration once authenticated & deep link handling
   useEffect(() => {
     if (!authReady || !currentUser) return;
 
@@ -3382,34 +3504,10 @@ export default function App() {
       }
     }
 
-    if (!isWebPushSupported()) return;
+    if (!isNotificationPermissionSupported()) return;
 
     if (Notification.permission === 'granted') {
       void ensureWebPushSubscribed(currentUser, false).catch(() => {});
-      return;
-    }
-
-    if (Notification.permission === 'default') {
-      try {
-        if (sessionStorage.getItem(AUTO_NOTIF_PROMPT_SESSION_KEY) === '1') {
-          return;
-        }
-      } catch {
-        // ignore storage errors
-      }
-      const handleFirstTap = () => {
-        window.removeEventListener('pointerdown', handleFirstTap);
-        try {
-          sessionStorage.setItem(AUTO_NOTIF_PROMPT_SESSION_KEY, '1');
-        } catch {
-          // ignore storage errors
-        }
-        void ensureWebPushSubscribed(currentUser, true).catch(() => {});
-      };
-      window.addEventListener('pointerdown', handleFirstTap, { passive: true, once: true });
-      return () => {
-        window.removeEventListener('pointerdown', handleFirstTap);
-      };
     }
   }, [authReady, currentUser]);
 
@@ -4158,7 +4256,7 @@ export default function App() {
                   }
                 >
                   <AnimatePresence mode="popLayout">
-                  {filteredTechnicians.map(({ tech, proximityLabel }, techIdx) => {
+                  {filteredTechnicians.flatMap(({ tech, proximityLabel }, techIdx) => {
                     const isFollowed = followedIds.has(tech.uid);
                     const isFav = favoriteTechIds.has(tech.uid);
                     const isOwnTech = Boolean(currentUser && currentUser.uid === tech.uid);
@@ -4171,7 +4269,7 @@ export default function App() {
                       tech.whatsappPhone,
                       `Bonjour ${tech.name}, je vous contacte depuis FJ Cameroun pour un service de ${tech.specialty} à ${tech.city}.`
                     );
-                    return (
+                    const cardNode = (
                       <motion.article
                         key={tech.id}
                         initial={{ opacity: 0, y: 16 }}
@@ -4483,6 +4581,18 @@ export default function App() {
                         </div>
                       </motion.article>
                     );
+                    if ((techIdx + 1) % 5 === 0) {
+                      return [
+                        cardNode,
+                        <AdBanner
+                          key={`ad-tech-${tech.id}`}
+                          slotId={import.meta.env.VITE_ADSENSE_FEED_SLOT}
+                          variant="feed"
+                          className="col-span-full"
+                        />,
+                      ];
+                    }
+                    return [cardNode];
                   })}
                   </AnimatePresence>
                 </div>
@@ -4546,6 +4656,13 @@ export default function App() {
                 onNotify={showToast}
                 onOpenPhotos={(photos, initialIndex) => setLightboxState({ photos, initialIndex })}
                 onOpenChat={(target) => setChatTarget(target)}
+                onProductPublished={(productTitle, shopName) =>
+                  triggerPostPublishScreen({
+                    kind: 'product',
+                    title: productTitle,
+                    subtitle: `Disponible dès maintenant dans la boutique « ${shopName} ».`,
+                  })
+                }
               />
             </Suspense>
           </motion.div>
@@ -4654,6 +4771,13 @@ export default function App() {
                 onNotify={showToast}
                 onOpenPhotos={(photos, initialIndex) => setLightboxState({ photos, initialIndex })}
                 onOpenChat={(target) => setChatTarget(target)}
+                onCompanyPublished={(companyName) =>
+                  triggerPostPublishScreen({
+                    kind: 'company',
+                    title: companyName,
+                    subtitle: 'Votre fiche entreprise est visible dans le répertoire B2B FJ Cameroun.',
+                  })
+                }
               />
             </Suspense>
           </motion.div>
@@ -4713,6 +4837,13 @@ export default function App() {
                 onSignIn={handleAuth}
                 onSignOut={handleSignOut}
                 onNotify={showToast}
+                onTechnicianPublished={(techName) =>
+                  triggerPostPublishScreen({
+                    kind: 'technician',
+                    title: techName,
+                    subtitle: 'Votre profil professionnel est en ligne dans l’annuaire des techniciens.',
+                  })
+                }
               />
             </Suspense>
           </motion.div>
@@ -5321,7 +5452,8 @@ export default function App() {
             lightboxState ||
             chatTarget ||
             notificationsOpen ||
-            drawerOpen
+            drawerOpen ||
+            postPublishData
         )}
         onNavigate={(tab, subTab) => {
           if (subTab) {
@@ -5329,6 +5461,12 @@ export default function App() {
           }
           setActiveTab(tab);
         }}
+      />
+
+      {/* Fullscreen Post-Publish Confirmation & Ad Screen (Frequency Capped) */}
+      <PostPublishModal
+        data={postPublishData}
+        onClose={() => setPostPublishData(null)}
       />
 
       {/* Toast Notification */}

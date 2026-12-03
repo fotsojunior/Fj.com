@@ -100,6 +100,7 @@ interface AccountViewProps {
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onNotify: (msg: string) => void;
+  onTechnicianPublished?: (techName: string) => void;
 }
 
 const STATUS_LABELS: Record<ServiceRequestStatus, { label: string; style: string }> = {
@@ -199,6 +200,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
   onSignIn,
   onSignOut,
   onNotify,
+  onTechnicianPublished,
 }) => {
   const [subTab, setSubTab] = useState<AccountSubTab>(initialSubTab);
 
@@ -586,6 +588,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
       setExistingMediaUrls(finalMediaUrls);
       setTechMediaMode(finalMediaType);
       onNotify('Votre fiche technicien est en ligne dans l’annuaire !');
+      onTechnicianPublished?.(cleanName);
     } catch (error) {
       const errMsg =
         error instanceof Error

@@ -90,18 +90,56 @@ export async function showLocalSystemNotification(params: {
   }
 }
 
+export function isNotificationPermissionSupported(): boolean {
+  return typeof window !== 'undefined' && 'Notification' in window;
+}
+
 export function isWebPushSupported(): boolean {
   return (
-    typeof window !== 'undefined' &&
+    isNotificationPermissionSupported() &&
     'serviceWorker' in navigator &&
-    'PushManager' in window &&
-    'Notification' in window
+    'PushManager' in window
   );
 }
 
 export function getWebPushPermission(): WebPushPermission {
-  if (!isWebPushSupported()) return 'unsupported';
+  if (!isNotificationPermissionSupported()) return 'unsupported';
   return Notification.permission;
+}
+
+let inFlightPermissionRequest: Promise<WebPushPermission> | null = null;
+
+export function requestSystemNotificationPermission(): Promise<WebPushPermission> {
+  if (!isNotificationPermissionSupported()) {
+    return Promise.resolve('unsupported');
+  }
+  if (Notification.permission !== 'default') {
+    return Promise.resolve(Notification.permission);
+  }
+  if (inFlightPermissionRequest) {
+    return inFlightPermissionRequest;
+  }
+
+  inFlightPermissionRequest = new Promise<WebPushPermission>((resolve) => {
+    let settled = false;
+    const done = (perm: NotificationPermission) => {
+      if (settled) return;
+      settled = true;
+      inFlightPermissionRequest = null;
+      resolve(perm);
+    };
+
+    try {
+      const maybePromise = Notification.requestPermission((perm) => done(perm));
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then(done).catch(() => done(Notification.permission));
+      }
+    } catch {
+      done(Notification.permission);
+    }
+  });
+
+  return inFlightPermissionRequest;
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -146,7 +184,7 @@ export async function ensureWebPushSubscribed(
   user: User,
   requestPermission: boolean
 ): Promise<WebPushEnableResult> {
-  if (!isWebPushSupported()) {
+  if (!isNotificationPermissionSupported()) {
     return {
       ok: false,
       permission: 'unsupported',
@@ -155,13 +193,9 @@ export async function ensureWebPushSubscribed(
     };
   }
 
-  let permission = Notification.permission;
+  let permission: WebPushPermission = Notification.permission;
   if (permission === 'default' && requestPermission) {
-    try {
-      permission = await Notification.requestPermission();
-    } catch {
-      permission = Notification.permission;
-    }
+    permission = await requestSystemNotificationPermission();
   }
 
   if (permission === 'denied') {
@@ -180,6 +214,16 @@ export async function ensureWebPushSubscribed(
       permission,
       subscribed: false,
       reason: 'Autorisation de notification requise.',
+    };
+  }
+
+  if (!isWebPushSupported()) {
+    return {
+      ok: true,
+      permission: 'granted',
+      subscribed: false,
+      mode: 'realtime-local',
+      reason: 'Notifications automatiques en temps réel actives.',
     };
   }
 

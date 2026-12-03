@@ -81,6 +81,7 @@ import type {
   VideoLike,
   VideoPost,
 } from '../types';
+import { AdBanner } from './AdBanner';
 import { OptimizedVideo } from './OptimizedVideo';
 import type { LightboxPhoto } from './PhotoLightboxModal';
 import { StoryAvatarVisual } from './StoryAvatarVisual';
@@ -2448,6 +2449,12 @@ export const VideosView: React.FC<VideosViewProps> = ({
                         })}
                       </div>
                     </section>
+                  )}
+                  {(idx + 1) % 5 === 0 && (
+                    <AdBanner
+                      slotId={import.meta.env.VITE_ADSENSE_FEED_SLOT}
+                      variant="feed"
+                    />
                   )}
                 </React.Fragment>
               ))}
