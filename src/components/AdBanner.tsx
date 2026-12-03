@@ -23,7 +23,7 @@ export const AdBanner: React.FC<AdBannerProps> = ({
     !cleanSlotId || isAdSenseScriptBlocked() ? 'collapsed' : 'pending'
   );
   const insRef = useRef<HTMLModElement | null>(null);
-  const pushedRef = useRef(false);
+  const pushedSlotRef = useRef<string>('');
 
   useEffect(() => {
     if (!cleanSlotId || isAdSenseScriptBlocked()) {
@@ -74,8 +74,11 @@ export const AdBanner: React.FC<AdBannerProps> = ({
       childList: true,
     });
 
-    if (!pushedRef.current && !insEl.getAttribute('data-adsbygoogle-status')) {
-      pushedRef.current = true;
+    if (
+      pushedSlotRef.current !== cleanSlotId &&
+      !insEl.getAttribute('data-adsbygoogle-status')
+    ) {
+      pushedSlotRef.current = cleanSlotId;
       try {
         (window.adsbygoogle = window.adsbygoogle || []).push({});
       } catch {
@@ -86,7 +89,8 @@ export const AdBanner: React.FC<AdBannerProps> = ({
       }
     }
 
-    const checkTimer = window.setTimeout(collapseIfUnfilled, 3200);
+    const waitMs = window.adsbygoogle && window.adsbygoogle.loaded ? 2400 : 4800;
+    const checkTimer = window.setTimeout(collapseIfUnfilled, waitMs);
 
     return () => {
       cancelled = true;
@@ -118,6 +122,7 @@ export const AdBanner: React.FC<AdBannerProps> = ({
         </p>
       )}
       <ins
+        key={cleanSlotId}
         ref={insRef}
         className="adsbygoogle"
         style={{ display: 'block', width: '100%' }}

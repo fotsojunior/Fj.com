@@ -67,8 +67,16 @@ self.addEventListener('fetch', (event) => {
   // Never intercept cross-origin APIs (Supabase, Google Fonts, etc.)
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept API or Range requests
-  if (url.pathname.startsWith('/api/') || req.headers.has('range')) return;
+  // Never intercept API, ads.txt, robots.txt, sitemap, or Range requests
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/ads.txt' ||
+    url.pathname === '/robots.txt' ||
+    url.pathname === '/sitemap.xml' ||
+    req.headers.has('range')
+  ) {
+    return;
+  }
 
   // Navigation requests: Network first (bypassing HTTP cache) with offline shell fallback
   if (req.mode === 'navigate') {
