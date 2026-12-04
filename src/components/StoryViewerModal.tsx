@@ -24,6 +24,7 @@ import { deleteSupabaseStatut } from '../lib/supabase';
 import { sendSupabaseFjMessage } from '../lib/supabaseDb';
 import { sanitizeMediaUrl } from '../lib/url';
 import { checkFormAntiSpam, HoneypotField } from '../lib/validation';
+import { warmMediaImage, warmUpcomingVideos, type VideoWarmItem } from '../lib/videoPreloader';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
 import type { ProfileViewTarget, StoryItem, UserAccount } from '../types';
 import { OptimizedVideo } from './OptimizedVideo';
@@ -98,6 +99,8 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const [sendingReply, setSendingReply] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [downloadPct, setDownloadPct] = useState<number | null>(null);
+  const [readyStoryIds, setReadyStoryIds] = useState<Set<string>>(() => new Set());
+  const [storyPreloadReadyTick, setStoryPreloadReadyTick] = useState(0);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pointerDownTimeRef = useRef<number>(0);
@@ -132,6 +135,66 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       onMarkSeen(activeStory.id);
     }
   }, [activeStory?.id, onMarkSeen]);
+
+  const markStoryReady = useCallback((storyId: string) => {
+    setReadyStoryIds((prev) => {
+      if (prev.has(storyId)) return prev;
+      const next = new Set(prev);
+      next.add(storyId);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!initialAuthorUid || !activeStory) return;
+    setStoryPreloadReadyTick(0);
+    const t = window.setTimeout(() => setStoryPreloadReadyTick(1), 2200);
+    return () => window.clearTimeout(t);
+  }, [initialAuthorUid, activeStory?.id]);
+
+  // Sequentially preload only the immediate next story once the active story is buffered
+  useEffect(() => {
+    if (!initialAuthorUid || !activeGroup || !activeStory) return;
+    const isActiveVideo = activeStory.mediaType === 'video' && Boolean(sanitizeMediaUrl(activeStory.mediaUrl));
+    const currentReady =
+      !isActiveVideo || readyStoryIds.has(activeStory.id) || storyPreloadReadyTick > 0;
+    if (!currentReady) return;
+
+    const upcomingStories: StoryItem[] = [];
+    const nextInGroup = activeGroup.stories[storyIdx + 1];
+    if (nextInGroup) {
+      upcomingStories.push(nextInGroup);
+    } else if (groupIdx < groups.length - 1) {
+      const nextGroup = groups[groupIdx + 1];
+      const nextUnseen =
+        nextGroup.stories.find((s) => !seenStoryIds.has(s.id)) || nextGroup.stories[0];
+      if (nextUnseen) upcomingStories.push(nextUnseen);
+    }
+
+    const videoQueue: VideoWarmItem[] = [];
+    for (const s of upcomingStories) {
+      const media = sanitizeMediaUrl(s.mediaUrl);
+      const thumb = sanitizeMediaUrl(s.thumbnailUrl);
+      if (s.mediaType === 'image' && media) {
+        warmMediaImage(media);
+      } else if (s.mediaType === 'video' && media) {
+        videoQueue.push({ videoUrl: media, posterUrl: thumb });
+      }
+    }
+    if (videoQueue.length > 0) {
+      warmUpcomingVideos(videoQueue);
+    }
+  }, [
+    initialAuthorUid,
+    activeGroup,
+    activeStory,
+    storyIdx,
+    groupIdx,
+    groups,
+    seenStoryIds,
+    readyStoryIds,
+    storyPreloadReadyTick,
+  ]);
 
   const goNext = useCallback(() => {
     if (!activeGroup) {
@@ -211,28 +274,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [initialAuthorUid, activeStory?.id, activeStory?.mediaType, activeStory?.mediaUrl, isPaused, goNext]);
 
-  // Video playback & audio synchronization
-  useEffect(() => {
-    if (!initialAuthorUid || !activeStory || activeStory.mediaType !== 'video') return;
-    const vid = videoRef.current;
-    if (!vid) return;
-
-    vid.volume = 1;
-    vid.muted = muted;
-
-    if (isPaused) {
-      vid.pause();
-    } else {
-      vid.play().catch((err) => {
-        const isNotAllowed = err instanceof Error && err.name === 'NotAllowedError';
-        if (isNotAllowed && !vid.muted) {
-          vid.muted = true;
-          setMuted(true);
-          vid.play().catch(() => {});
-        }
-      });
-    }
-  }, [initialAuthorUid, activeStory?.id, activeStory?.mediaType, isPaused, muted]);
+  // Playback & mute state is handled cleanly inside OptimizedVideo without competing play/pause calls
 
   // Keyboard navigation
   useEffect(() => {
@@ -601,10 +643,12 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
               playsInline
               autoPlayWhenVisible
               forceAttachSrc
+              preloadMode="auto"
               paused={isPaused}
               threshold={0.2}
               skeletonLabel="Chargement du statut..."
               ariaLabel={activeStory.title}
+              onPlaybackReady={() => markStoryReady(activeStory.id)}
               onAutoMute={() => setMuted(true)}
               containerClassName="relative w-full h-full flex items-center justify-center bg-black"
               className="w-full h-full object-contain bg-black"

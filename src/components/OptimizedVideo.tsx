@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Film, Loader2, RotateCcw } from 'lucide-react';
 import { sanitizeMediaUrl } from '../lib/url';
+import {
+  ensureOriginPreconnect,
+  isVideoPrewarmed,
+  setActiveVideoPreloadState,
+  warmMediaImage,
+} from '../lib/videoPreloader';
 
 interface OptimizedVideoProps {
   src?: string | null;
@@ -13,6 +19,7 @@ interface OptimizedVideoProps {
   playsInline?: boolean;
   autoPlayWhenVisible?: boolean;
   forceAttachSrc?: boolean;
+  preloadMode?: 'auto' | 'metadata' | 'none';
   paused?: boolean;
   threshold?: number;
   rootMargin?: string;
@@ -20,6 +27,7 @@ interface OptimizedVideoProps {
   ariaLabel?: string;
   videoRef?: React.RefCallback<HTMLVideoElement | null> | React.MutableRefObject<HTMLVideoElement | null>;
   onVisibilityChange?: (isVisible: boolean) => void;
+  onPlaybackReady?: () => void;
   onAutoMute?: () => void;
   onTimeUpdate?: React.ReactEventHandler<HTMLVideoElement>;
   onEnded?: () => void;
@@ -37,13 +45,15 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
   playsInline = true,
   autoPlayWhenVisible = false,
   forceAttachSrc = false,
+  preloadMode,
   paused = false,
   threshold = 0.35,
-  rootMargin = '180px 0px',
+  rootMargin = '1800px 0px',
   skeletonLabel = 'Chargement vidéo...',
   ariaLabel,
   videoRef,
   onVisibilityChange,
+  onPlaybackReady,
   onAutoMute,
   onTimeUpdate,
   onEnded,
@@ -54,41 +64,181 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const internalVideoRef = useRef<HTMLVideoElement | null>(null);
+  const bufferingTimerRef = useRef<number | null>(null);
+  const slowNoticeTimerRef = useRef<number | null>(null);
+  const playingReadyTimerRef = useRef<number | null>(null);
+  const autoRetryTimerRef = useRef<number | null>(null);
+  const readyNotifiedSrcRef = useRef<string>('');
+  const autoRetryCountRef = useRef<number>(0);
+
+  // Keep latest callbacks/refs stable so observers and <video ref> never detach/thrash on re-renders
+  const externalVideoRef = useRef(videoRef);
+  const forceAttachSrcRef = useRef(forceAttachSrc);
+  const onVisibilityChangeRef = useRef(onVisibilityChange);
+  const onPlaybackReadyRef = useRef(onPlaybackReady);
+  const onAutoMuteRef = useRef(onAutoMute);
+  const onTimeUpdateRef = useRef(onTimeUpdate);
+  const onEndedRef = useRef(onEnded);
+  const pausedRef = useRef(paused);
+  const inViewportRef = useRef(forceAttachSrc);
+
+  externalVideoRef.current = videoRef;
+  forceAttachSrcRef.current = forceAttachSrc;
+  onVisibilityChangeRef.current = onVisibilityChange;
+  onPlaybackReadyRef.current = onPlaybackReady;
+  onAutoMuteRef.current = onAutoMute;
+  onTimeUpdateRef.current = onTimeUpdate;
+  onEndedRef.current = onEnded;
+  pausedRef.current = paused;
 
   const [nearViewport, setNearViewport] = useState(forceAttachSrc);
   const [inViewport, setInViewport] = useState(forceAttachSrc);
   const [isReady, setIsReady] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
+  const [isSlowWait, setIsSlowWait] = useState(false);
   const [hasError, setHasError] = useState(false);
   const [errorReason, setErrorReason] = useState<'missing' | 'playback' | null>(null);
   const [posterFailed, setPosterFailed] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
 
-  const setMergedVideoRef = useCallback(
-    (el: HTMLVideoElement | null) => {
-      internalVideoRef.current = el;
-      if (!videoRef) return;
-      if (typeof videoRef === 'function') {
-        videoRef(el);
-      } else {
-        videoRef.current = el;
-      }
-    },
-    [videoRef]
-  );
+  inViewportRef.current = inViewport;
 
-  // Reset ready/error state when video source changes
-  useEffect(() => {
-    setIsReady(false);
+  const clearWaitTimers = useCallback(() => {
+    if (bufferingTimerRef.current !== null) {
+      window.clearTimeout(bufferingTimerRef.current);
+      bufferingTimerRef.current = null;
+    }
+    if (slowNoticeTimerRef.current !== null) {
+      window.clearTimeout(slowNoticeTimerRef.current);
+      slowNoticeTimerRef.current = null;
+    }
+  }, []);
+
+  const stopBuffering = useCallback(() => {
+    clearWaitTimers();
     setIsBuffering(false);
+    setIsSlowWait(false);
+  }, [clearWaitTimers]);
+
+  const scheduleBuffering = useCallback(() => {
+    if (bufferingTimerRef.current !== null) return;
+    bufferingTimerRef.current = window.setTimeout(() => {
+      bufferingTimerRef.current = null;
+      const el = internalVideoRef.current;
+      if (el && el.readyState < 3 && !pausedRef.current && inViewportRef.current) {
+        setIsBuffering(true);
+      }
+    }, 900);
+    if (slowNoticeTimerRef.current === null) {
+      slowNoticeTimerRef.current = window.setTimeout(() => {
+        slowNoticeTimerRef.current = null;
+        const el = internalVideoRef.current;
+        if (el && el.readyState < 3 && !pausedRef.current && inViewportRef.current) {
+          setIsSlowWait(true);
+        }
+      }, 4500);
+    }
+  }, []);
+
+  const notifyPlaybackReady = useCallback(() => {
+    if (playingReadyTimerRef.current !== null) {
+      window.clearTimeout(playingReadyTimerRef.current);
+      playingReadyTimerRef.current = null;
+    }
+    if (!safeSrc || readyNotifiedSrcRef.current === safeSrc) return;
+    readyNotifiedSrcRef.current = safeSrc;
+    onPlaybackReadyRef.current?.();
+  }, [safeSrc]);
+
+  const schedulePlayingReady = useCallback(() => {
+    if (!safeSrc || readyNotifiedSrcRef.current === safeSrc) return;
+    if (playingReadyTimerRef.current !== null) return;
+    playingReadyTimerRef.current = window.setTimeout(() => {
+      playingReadyTimerRef.current = null;
+      notifyPlaybackReady();
+    }, 1200);
+  }, [safeSrc, notifyPlaybackReady]);
+
+  const setMergedVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    internalVideoRef.current = el;
+    const extRef = externalVideoRef.current;
+    if (!extRef) return;
+    if (typeof extRef === 'function') {
+      extRef(el);
+    } else {
+      extRef.current = el;
+    }
+  }, []);
+
+  // Release hardware decoder cleanly when unmounted
+  useEffect(() => {
+    return () => {
+      clearWaitTimers();
+      if (playingReadyTimerRef.current !== null) {
+        window.clearTimeout(playingReadyTimerRef.current);
+        playingReadyTimerRef.current = null;
+      }
+      if (autoRetryTimerRef.current !== null) {
+        window.clearTimeout(autoRetryTimerRef.current);
+        autoRetryTimerRef.current = null;
+      }
+      const el = internalVideoRef.current;
+      if (el) {
+        try {
+          el.pause();
+          el.removeAttribute('src');
+          el.load();
+        } catch {
+          // ignore decoder release errors
+        }
+      }
+    };
+  }, [clearWaitTimers]);
+
+  // Reset ready/error state only when video source actually changes
+  useEffect(() => {
+    stopBuffering();
+    if (playingReadyTimerRef.current !== null) {
+      window.clearTimeout(playingReadyTimerRef.current);
+      playingReadyTimerRef.current = null;
+    }
+    if (autoRetryTimerRef.current !== null) {
+      window.clearTimeout(autoRetryTimerRef.current);
+      autoRetryTimerRef.current = null;
+    }
+    readyNotifiedSrcRef.current = '';
+    autoRetryCountRef.current = 0;
+    setIsReady(false);
     setHasError(false);
     setErrorReason(null);
     setRetryCount(0);
-  }, [safeSrc]);
+    if (safeSrc) {
+      ensureOriginPreconnect(safeSrc);
+    }
+    if (safePoster) {
+      warmMediaImage(safePoster);
+    }
+  }, [safeSrc, safePoster, stopBuffering]);
 
   useEffect(() => {
     setPosterFailed(false);
   }, [safePoster]);
+
+  // Report active playback state so background warming yields network bandwidth to active video
+  useEffect(() => {
+    if (!inViewport || paused || !safeSrc) return;
+    setActiveVideoPreloadState(safeSrc, !isReady || isBuffering);
+    return () => {
+      setActiveVideoPreloadState(null, false);
+    };
+  }, [inViewport, paused, safeSrc, isReady, isBuffering]);
+
+  // Attach immediately when parent prioritizes this video without tearing down observers
+  useEffect(() => {
+    if (forceAttachSrc) {
+      setNearViewport(true);
+    }
+  }, [forceAttachSrc]);
 
   const tryAutoPlay = useCallback(
     (el: HTMLVideoElement | null) => {
@@ -100,19 +250,16 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
         const isNotAllowed = err instanceof Error && err.name === 'NotAllowedError';
         if (isNotAllowed && !el.muted) {
           el.muted = true;
-          onAutoMute?.();
+          onAutoMuteRef.current?.();
           el.play().catch(() => {});
         }
       });
     },
-    [autoPlayWhenVisible, inViewport, nearViewport, onAutoMute, paused, safeSrc]
+    [autoPlayWhenVisible, inViewport, nearViewport, paused, safeSrc]
   );
 
-  // IntersectionObserver for lazy metadata attach, offscreen decoder release & auto-pause offscreen
+  // IntersectionObserver for viewport visibility & offscreen release (stable: never depends on forceAttachSrc/callbacks)
   useEffect(() => {
-    if (forceAttachSrc) {
-      setNearViewport(true);
-    }
     const target = containerRef.current;
     if (!target || typeof IntersectionObserver === 'undefined') {
       setNearViewport(true);
@@ -125,18 +272,17 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
         for (const entry of entries) {
           if (entry.isIntersecting) {
             setNearViewport(true);
-          } else if (!forceAttachSrc) {
+          } else if (!forceAttachSrcRef.current) {
             const el = internalVideoRef.current;
-            // Free mobile hardware video decoders once scrolled far offscreen while paused
             if (!el || el.paused) {
               setNearViewport(false);
               setIsReady(false);
-              setIsBuffering(false);
+              stopBuffering();
             }
           }
         }
       },
-      { rootMargin: forceAttachSrc ? rootMargin : '480px 0px' }
+      { rootMargin }
     );
     nearObserver.observe(target);
 
@@ -145,7 +291,7 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
         for (const entry of entries) {
           const visible = entry.isIntersecting && entry.intersectionRatio >= threshold;
           setInViewport(visible);
-          onVisibilityChange?.(visible);
+          onVisibilityChangeRef.current?.(visible);
         }
       },
       { threshold: [0, threshold, 0.75] }
@@ -156,7 +302,7 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
       nearObserver.disconnect();
       visibilityObserver.disconnect();
     };
-  }, [forceAttachSrc, rootMargin, threshold, onVisibilityChange]);
+  }, [rootMargin, threshold, stopBuffering]);
 
   // Sync muted state reliably on existing <video> element
   useEffect(() => {
@@ -166,7 +312,7 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
     }
   }, [muted]);
 
-  // Play/pause synchronized with viewport visibility
+  // Play/pause synchronized with viewport visibility & paused state
   useEffect(() => {
     const el = internalVideoRef.current;
     if (!el) return;
@@ -175,12 +321,12 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
       if (!el.paused) {
         el.pause();
       }
-      setIsBuffering(false);
+      stopBuffering();
       return;
     }
 
     tryAutoPlay(el);
-  }, [inViewport, paused, tryAutoPlay]);
+  }, [inViewport, paused, tryAutoPlay, stopBuffering]);
 
   const effectiveSrc = nearViewport || forceAttachSrc ? safeSrc : undefined;
 
@@ -188,16 +334,47 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
     const el = internalVideoRef.current;
     if (el && effectiveSrc && el.readyState >= 2) {
       setIsReady(true);
-      setIsBuffering(false);
+      stopBuffering();
+      if (el.readyState >= 4) {
+        notifyPlaybackReady();
+      }
     }
-  }, [effectiveSrc, retryCount]);
+  }, [effectiveSrc, retryCount, stopBuffering, notifyPlaybackReady]);
 
-  const showSkeleton = Boolean(safeSrc) && !hasError && (!isReady || (isBuffering && !paused));
+  const effectivePreload: 'auto' | 'metadata' | 'none' =
+    preloadMode ??
+    ((inViewport && autoPlayWhenVisible) || isVideoPrewarmed(safeSrc) ? 'auto' : 'metadata');
 
-  const handleVideoError = () => {
+  const showSkeleton =
+    Boolean(safeSrc) &&
+    !hasError &&
+    ((!isReady && (!paused || inViewport)) || (isBuffering && !paused));
+
+  const activeSkeletonText = isSlowWait
+    ? 'Connexion faible · mise en tampon...'
+    : skeletonLabel;
+
+  const handleVideoError = (e: React.SyntheticEvent<HTMLVideoElement>) => {
     if (!effectiveSrc) return;
+    stopBuffering();
+
+    // Auto-retry once seamlessly only if initial connection dropped before any frame loaded
+    const el = e.currentTarget;
+    const mediaErrCode = el.error?.code;
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (isOnline && autoRetryCountRef.current < 1 && mediaErrCode === 2 && el.readyState === 0) {
+      autoRetryCountRef.current += 1;
+      setIsBuffering(true);
+      setIsSlowWait(true);
+      autoRetryTimerRef.current = window.setTimeout(() => {
+        autoRetryTimerRef.current = null;
+        setHasError(false);
+        setRetryCount((n) => n + 1);
+      }, 1400);
+      return;
+    }
+
     setHasError(true);
-    setIsBuffering(false);
     setErrorReason('playback');
   };
 
@@ -207,25 +384,24 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
         <img
           src={safePoster}
           alt={ariaLabel || 'Aperçu vidéo'}
-          loading="lazy"
+          loading="eager"
           decoding="async"
           onError={() => setPosterFailed(true)}
-          className="absolute inset-0 w-full h-full object-cover opacity-80 pointer-events-none"
+          className="absolute inset-0 w-full h-full object-cover opacity-85 pointer-events-none"
         />
       )}
 
       {showSkeleton && (
         <div
           aria-hidden="true"
-          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-slate-900/55 backdrop-blur-[1px] pointer-events-none"
+          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black/30 pointer-events-none"
         >
-          <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent animate-pulse" />
-          <span className="relative w-10 h-10 rounded-full bg-black/60 border border-white/20 flex items-center justify-center text-white">
+          <span className="relative w-10 h-10 rounded-full bg-black/65 border border-white/20 flex items-center justify-center text-white">
             <Loader2 className="w-5 h-5 animate-spin text-blue-400" />
           </span>
-          {skeletonLabel && (
-            <span className="relative text-[11px] font-medium text-slate-200 px-2.5 py-0.5 rounded-full bg-black/55">
-              {skeletonLabel}
+          {activeSkeletonText && (
+            <span className="relative text-[11px] font-medium text-slate-100 px-2.5 py-0.5 rounded-full bg-black/65">
+              {activeSkeletonText}
             </span>
           )}
         </div>
@@ -244,6 +420,7 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                autoRetryCountRef.current = 0;
                 setHasError(false);
                 setErrorReason(null);
                 setIsReady(false);
@@ -267,41 +444,59 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
           muted={muted}
           loop={loop}
           playsInline={playsInline}
-          preload={inViewport && autoPlayWhenVisible ? 'auto' : 'metadata'}
+          preload={effectivePreload}
           aria-label={ariaLabel}
-          onLoadedMetadata={() => setIsReady(true)}
           onLoadedData={(e) => {
             setIsReady(true);
-            setIsBuffering(false);
+            stopBuffering();
             tryAutoPlay(e.currentTarget);
+            if (e.currentTarget.readyState >= 4) {
+              notifyPlaybackReady();
+            }
           }}
           onCanPlay={(e) => {
             setIsReady(true);
-            setIsBuffering(false);
+            stopBuffering();
             tryAutoPlay(e.currentTarget);
+            if (e.currentTarget.readyState >= 4) {
+              notifyPlaybackReady();
+            }
           }}
           onCanPlayThrough={() => {
             setIsReady(true);
-            setIsBuffering(false);
+            stopBuffering();
+            notifyPlaybackReady();
           }}
           onPlaying={() => {
             setIsReady(true);
-            setIsBuffering(false);
+            stopBuffering();
+            schedulePlayingReady();
           }}
-          onPause={() => setIsBuffering(false)}
+          onSeeked={() => {
+            stopBuffering();
+          }}
+          onPause={() => stopBuffering()}
           onWaiting={(e) => {
-            if (nearViewport && !paused && e.currentTarget.readyState < 3) {
-              setIsBuffering(true);
+            if (inViewport && !pausedRef.current && e.currentTarget.readyState < 3) {
+              scheduleBuffering();
+            }
+          }}
+          onStalled={(e) => {
+            if (inViewport && !pausedRef.current && e.currentTarget.readyState < 2) {
+              scheduleBuffering();
             }
           }}
           onError={handleVideoError}
           onTimeUpdate={(e) => {
-            if (isBuffering) setIsBuffering(false);
-            onTimeUpdate?.(e);
+            if (!isReady && e.currentTarget.readyState >= 2) {
+              setIsReady(true);
+            }
+            if (isBuffering) stopBuffering();
+            onTimeUpdateRef.current?.(e);
           }}
           onEnded={() => {
-            setIsBuffering(false);
-            onEnded?.();
+            stopBuffering();
+            onEndedRef.current?.();
           }}
           className={className}
         />

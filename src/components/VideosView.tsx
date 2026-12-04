@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { supabase, type AppUser as User } from '../lib/supabase';
 import {
   AlertCircle,
@@ -54,12 +54,12 @@ import {
   formatFileSize,
   inspectAndPrepareVideo,
   MAX_VIDEO_DURATION_SECONDS,
-  prefetchVideoHead,
   startPreparedVideoPreupload,
   type CompressedImageResult,
   type PreparedVideoResult,
   type VideoPreuploadController,
 } from '../lib/mediaCompression';
+import { warmMediaImage } from '../lib/videoPreloader';
 import type { BackgroundPublishTask, BackgroundVideoPublishPayload } from '../lib/publishQueue';
 import { copyTextToClipboard } from '../lib/share';
 import { trackAnalyticsEvent } from '../lib/consentAnalytics';
@@ -177,6 +177,9 @@ export const VideosView: React.FC<VideosViewProps> = ({
   const [pausedByTap, setPausedByTap] = useState<Record<string, boolean>>({});
   const [inlineUnmutedId, setInlineUnmutedId] = useState<string | null>(null);
   const [inlinePausedById, setInlinePausedById] = useState<Record<string, boolean>>({});
+  const [activeFeedVideoId, setActiveFeedVideoId] = useState<string | null>(null);
+  const [readyVideoIds, setReadyVideoIds] = useState<Set<string>>(() => new Set());
+  const [preloadUnlocked, setPreloadUnlocked] = useState(false);
   const [expandedSummaryById, setExpandedSummaryById] = useState<Record<string, boolean>>({});
   const [expandedCommentsById, setExpandedCommentsById] = useState<Record<string, boolean>>({});
   const [scopedInlineVideoId, setScopedInlineVideoId] = useState<string | null>(null);
@@ -408,6 +411,58 @@ export const VideosView: React.FC<VideosViewProps> = ({
     });
   }, [allVideos, selectedCategory, feedMode, feedSearch, followedIds, currentUser]);
 
+  const filteredVideoItems = useMemo(
+    () => filteredVideos.filter((v) => Boolean(sanitizeMediaUrl(v.videoUrl))),
+    [filteredVideos]
+  );
+
+  const videoIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    filteredVideoItems.forEach((v, idx) => map.set(v.id, idx));
+    return map;
+  }, [filteredVideoItems]);
+
+  const activeFeedAnchorPos = useMemo(() => {
+    if (filteredVideoItems.length === 0) return 0;
+    if (activeFeedVideoId && videoIndexById.has(activeFeedVideoId)) {
+      return videoIndexById.get(activeFeedVideoId) ?? 0;
+    }
+    return 0;
+  }, [activeFeedVideoId, filteredVideoItems.length, videoIndexById]);
+
+  const markVideoReady = useCallback((videoId: string) => {
+    setReadyVideoIds((prev) => {
+      if (prev.has(videoId)) return prev;
+      const next = new Set(prev);
+      next.add(videoId);
+      return next;
+    });
+  }, []);
+
+  // Gentle fallback timer only if active video stays paused or slow; once playing, next video buffers directly in DOM
+  useEffect(() => {
+    setPreloadUnlocked(false);
+    const t = window.setTimeout(() => setPreloadUnlocked(true), 3800);
+    return () => {
+      window.clearTimeout(t);
+    };
+  }, [activeFeedAnchorPos, activeSlideIndex, playerOpenIndex]);
+
+  // Warm upcoming poster thumbnails cleanly without opening duplicate competing <video> decoders
+  useEffect(() => {
+    if (playerOpenIndex !== null || filteredVideoItems.length === 0) return;
+    const activeFeedVideo = filteredVideoItems[activeFeedAnchorPos];
+    const anchorReady =
+      !activeFeedVideo ||
+      readyVideoIds.has(activeFeedVideo.id) ||
+      preloadUnlocked;
+    if (!anchorReady) return;
+
+    filteredVideoItems
+      .slice(activeFeedAnchorPos + 1, activeFeedAnchorPos + 3)
+      .forEach((v) => warmMediaImage(v.thumbnailUrl));
+  }, [playerOpenIndex, filteredVideoItems, activeFeedAnchorPos, readyVideoIds, preloadUnlocked]);
+
   const commentsByVideoId = useMemo(() => {
     const map: Record<string, VideoComment[]> = {};
     const seenIdsByVideo: Record<string, Set<string>> = {};
@@ -477,27 +532,6 @@ export const VideosView: React.FC<VideosViewProps> = ({
     }
   }, [playerOpenIndex]);
 
-  // Control playback & audio of active slide video
-  useEffect(() => {
-    if (playerOpenIndex === null) return;
-    filteredVideos.forEach((vid, idx) => {
-      const el = videoRefs.current[vid.id];
-      if (!el) return;
-      el.volume = 1;
-      el.muted = muted;
-      if (idx === activeSlideIndex && !pausedByTap[vid.id]) {
-        el.play().catch(() => {
-          // If browser blocks unmuted autoplay, mute and keep React state synchronized
-          el.muted = true;
-          setMuted(true);
-          el.play().catch(() => {});
-        });
-      } else {
-        el.pause();
-      }
-    });
-  }, [playerOpenIndex, activeSlideIndex, muted, pausedByTap, filteredVideos]);
-
   const handleToggleAudio = () => {
     const nextMuted = !muted;
     setMuted(nextMuted);
@@ -517,7 +551,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
     setPlayerOpenIndex(idx);
   };
 
-  // Record unique view per video per session & prefetch upcoming slides
+  // Record unique view per video per session & prefetch upcoming slides sequentially
   useEffect(() => {
     if (playerOpenIndex === null) return;
     const currentVid = filteredVideos[activeSlideIndex];
@@ -526,9 +560,18 @@ export const VideosView: React.FC<VideosViewProps> = ({
       viewedSessionRef.current.add(currentVid.id);
       void onRecordView(currentVid.id);
     }
-    prefetchVideoHead(sanitizeMediaUrl(filteredVideos[activeSlideIndex + 1]?.videoUrl));
-    prefetchVideoHead(sanitizeMediaUrl(filteredVideos[activeSlideIndex + 2]?.videoUrl));
-  }, [playerOpenIndex, activeSlideIndex, filteredVideos, onRecordView]);
+
+    const currentHasVideo = Boolean(sanitizeMediaUrl(currentVid.videoUrl));
+    const currentReady =
+      !currentHasVideo ||
+      readyVideoIds.has(currentVid.id) ||
+      preloadUnlocked;
+    if (!currentReady) return;
+
+    filteredVideos
+      .slice(activeSlideIndex + 1, activeSlideIndex + 3)
+      .forEach((v) => warmMediaImage(v.thumbnailUrl));
+  }, [playerOpenIndex, activeSlideIndex, filteredVideos, onRecordView, readyVideoIds, preloadUnlocked]);
 
   const handleFastDownload = async (video: VideoPost) => {
     const safeUrl = sanitizeMediaUrl(video.videoUrl);
@@ -558,7 +601,13 @@ export const VideosView: React.FC<VideosViewProps> = ({
     const container = feedContainerRef.current;
     if (!container || container.clientHeight === 0) return;
     const nextIdx = Math.round(container.scrollTop / container.clientHeight);
-    if (nextIdx !== activeSlideIndex && nextIdx >= 0 && nextIdx < filteredVideos.length) {
+    const distFromSnap = Math.abs(container.scrollTop - nextIdx * container.clientHeight);
+    if (
+      distFromSnap < container.clientHeight * 0.25 &&
+      nextIdx !== activeSlideIndex &&
+      nextIdx >= 0 &&
+      nextIdx < filteredVideos.length
+    ) {
       setActiveSlideIndex(nextIdx);
     }
   };
@@ -1417,25 +1466,51 @@ export const VideosView: React.FC<VideosViewProps> = ({
               }
             }}
           >
-            <OptimizedVideo
-              src={video.videoUrl}
-              poster={video.thumbnailUrl}
-              controls={false}
-              muted={!isInlineUnmuted}
-              loop
-              playsInline
-              autoPlayWhenVisible
-              paused={playerOpenIndex !== null || isInlinePaused}
-              threshold={0.55}
-              rootMargin="160px 0px"
-              skeletonLabel="Chargement vidéo..."
-              ariaLabel={`Vidéo : ${video.title}`}
-              onAutoMute={() => {
-                setInlineUnmutedId((curr) => (curr === video.id ? null : curr));
-              }}
-              containerClassName="relative w-full h-[320px] sm:h-[420px] bg-black"
-              className="w-full h-full object-contain bg-black"
-            />
+            {(() => {
+              const feedVideoPos = videoIndexById.get(video.id) ?? -1;
+              const relOffset = feedVideoPos >= 0 ? feedVideoPos - activeFeedAnchorPos : 99;
+              const prevFeedVideo =
+                relOffset > 0 && feedVideoPos > 0
+                  ? filteredVideoItems[feedVideoPos - 1]
+                  : undefined;
+              const prevFeedReady =
+                !prevFeedVideo ||
+                readyVideoIds.has(prevFeedVideo.id) ||
+                preloadUnlocked;
+              const shouldAttachFeed = relOffset === 0 || relOffset === 1;
+              const shouldPreloadAutoFeed =
+                relOffset === 0 || (relOffset === 1 && prevFeedReady);
+
+              return (
+                <OptimizedVideo
+                  src={video.videoUrl}
+                  poster={video.thumbnailUrl}
+                  controls={false}
+                  muted={!isInlineUnmuted}
+                  loop
+                  playsInline
+                  autoPlayWhenVisible
+                  forceAttachSrc={shouldAttachFeed}
+                  preloadMode={shouldPreloadAutoFeed ? 'auto' : 'metadata'}
+                  paused={playerOpenIndex !== null || isInlinePaused}
+                  threshold={0.55}
+                  rootMargin="1800px 0px"
+                  skeletonLabel="Chargement vidéo..."
+                  ariaLabel={`Vidéo : ${video.title}`}
+                  onVisibilityChange={(visible) => {
+                    if (visible) {
+                      setActiveFeedVideoId(video.id);
+                    }
+                  }}
+                  onPlaybackReady={() => markVideoReady(video.id)}
+                  onAutoMute={() => {
+                    setInlineUnmutedId((curr) => (curr === video.id ? null : curr));
+                  }}
+                  containerClassName="relative w-full h-[320px] sm:h-[420px] bg-black"
+                  className="w-full h-full object-contain bg-black"
+                />
+              );
+            })()}
 
             {isInlinePaused && (
               <div className="absolute inset-0 flex items-center justify-center bg-black/25 pointer-events-none">
@@ -2783,37 +2858,54 @@ export const VideosView: React.FC<VideosViewProps> = ({
                         }));
                       }}
                     >
-                      <OptimizedVideo
-                        videoRef={(el) => {
-                          videoRefs.current[video.id] = el;
-                        }}
-                        src={
-                          Math.abs(idx - activeSlideIndex) <= 1
-                            ? video.videoUrl
-                            : undefined
-                        }
-                        poster={video.thumbnailUrl}
-                        controls={false}
-                        loop
-                        playsInline
-                        muted={muted}
-                        paused={idx !== activeSlideIndex || isPaused}
-                        autoPlayWhenVisible={idx === activeSlideIndex && !isPaused}
-                        forceAttachSrc={idx === activeSlideIndex}
-                        threshold={0.6}
-                        rootMargin="240px 0px"
-                        skeletonLabel="Chargement de la vidéo..."
-                        ariaLabel={video.title}
-                        onAutoMute={() => setMuted(true)}
-                        onVisibilityChange={(visible) => {
-                          if (Date.now() < ignoreVisibilityUntilRef.current) return;
-                          if (visible && idx !== activeSlideIndex) {
-                            setActiveSlideIndex(idx);
-                          }
-                        }}
-                        containerClassName="relative w-full h-full flex items-center justify-center bg-black"
-                        className="w-full h-full object-contain bg-black"
-                      />
+                      {(() => {
+                        const relSlideOffset = idx - activeSlideIndex;
+                        const prevSlide =
+                          relSlideOffset > 0 && idx > 0
+                            ? filteredVideos[idx - 1]
+                            : undefined;
+                        const prevSlideReady =
+                          !prevSlide ||
+                          !sanitizeMediaUrl(prevSlide.videoUrl) ||
+                          readyVideoIds.has(prevSlide.id) ||
+                          preloadUnlocked;
+                        const shouldForceAttachSlide =
+                          relSlideOffset === 0 || relSlideOffset === 1;
+                        const shouldPreloadAutoSlide =
+                          relSlideOffset === 0 || (relSlideOffset === 1 && prevSlideReady);
+
+                        return (
+                          <OptimizedVideo
+                            videoRef={(el) => {
+                              videoRefs.current[video.id] = el;
+                            }}
+                            src={video.videoUrl}
+                            poster={video.thumbnailUrl}
+                            controls={false}
+                            loop
+                            playsInline
+                            muted={muted}
+                            paused={idx !== activeSlideIndex || isPaused}
+                            autoPlayWhenVisible={idx === activeSlideIndex && !isPaused}
+                            forceAttachSrc={shouldForceAttachSlide}
+                            preloadMode={shouldPreloadAutoSlide ? 'auto' : 'metadata'}
+                            threshold={0.6}
+                            rootMargin="1800px 0px"
+                            skeletonLabel="Chargement de la vidéo..."
+                            ariaLabel={video.title}
+                            onPlaybackReady={() => markVideoReady(video.id)}
+                            onAutoMute={() => setMuted(true)}
+                            onVisibilityChange={(visible) => {
+                              if (Date.now() < ignoreVisibilityUntilRef.current) return;
+                              if (visible && idx !== activeSlideIndex) {
+                                setActiveSlideIndex(idx);
+                              }
+                            }}
+                            containerClassName="relative w-full h-full flex items-center justify-center bg-black"
+                            className="w-full h-full object-contain bg-black"
+                          />
+                        );
+                      })()}
                       {muted && idx === activeSlideIndex && (
                         <button
                           type="button"

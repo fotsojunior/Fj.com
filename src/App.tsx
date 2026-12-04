@@ -160,6 +160,10 @@ import { isAuthorizedAdminUser } from './lib/admin';
 import { lazyWithRetry } from './lib/lazyWithRetry';
 import { sanitizeMediaUrl } from './lib/url';
 import { useUserUsageTracker } from './lib/usageTracker';
+import {
+  ensureOriginPreconnect,
+  warmMediaImage,
+} from './lib/videoPreloader';
 import { buildWhatsAppUrl } from './lib/whatsapp';
 
 const AccountView = lazyWithRetry(() =>
@@ -1019,6 +1023,12 @@ export default function App() {
         const nextVideos = await fetchSupabasePosts(targetLimit);
         setRemoteVideos(nextVideos);
         setHasMoreVideos(nextVideos.length >= targetLimit);
+
+        const videoCandidates = nextVideos.filter((v) => Boolean(sanitizeMediaUrl(v.videoUrl)));
+        if (videoCandidates.length > 0) {
+          ensureOriginPreconnect(videoCandidates[0].videoUrl);
+          videoCandidates.slice(0, 3).forEach((v) => warmMediaImage(v.thumbnailUrl));
+        }
 
         if (!postsHydratedRef.current) {
           for (const post of nextVideos) {

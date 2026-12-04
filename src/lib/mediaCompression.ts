@@ -1,12 +1,13 @@
 import { uploadBlobToFjTechMedia } from './supabase';
+import { warmUpcomingVideos } from './videoPreloader';
 
 export const MAX_VIDEO_OUTPUT_BYTES = 20 * 1024 * 1024; // 20 Mo max après découpe/compression
 export const MAX_VIDEO_INPUT_BYTES = 35 * 1024 * 1024; // 35 Mo seuil d'entrée standard
 export const MAX_VIDEO_RAW_INPUT_BYTES = 200 * 1024 * 1024; // 200 Mo max brut avant découpe/compression auto
 export const MAX_VIDEO_DURATION_SECONDS = 30; // 30 secondes max
 export const MAX_VIDEO_HEIGHT = 720; // 720p max
-export const TARGET_VIDEO_FPS = 24; // 24 fps max
-export const TARGET_VIDEO_BITRATE_BPS = 1_500_000; // ~1.5 Mbps
+export const TARGET_VIDEO_FPS = 30; // Jusqu'à 30 fps pour préserver la fluidité naturelle
+export const TARGET_VIDEO_BITRATE_BPS = 1_000_000; // ~1 Mbps : fluide sur mobile et sans saccade
 
 let activeMediaUploadCount = 0;
 const activeUploadListeners = new Set<(count: number) => void>();
@@ -481,7 +482,7 @@ function isVideoAlreadyCompact(
     return true;
   }
   const estimatedBitrate = durationSeconds > 0 ? (blob.size * 8) / durationSeconds : 0;
-  return estimatedBitrate > 0 && estimatedBitrate <= TARGET_VIDEO_BITRATE_BPS && blob.size <= 3 * 1024 * 1024;
+  return estimatedBitrate > 0 && estimatedBitrate <= 1_250_000 && blob.size <= 4 * 1024 * 1024;
 }
 
 function computeTargetVideoBps(clipSeconds: number, maxOutputBytes = 18.5 * 1024 * 1024): number {
@@ -519,10 +520,19 @@ async function compressVideoViaCanvasFallback(
   video.muted = true;
   video.playsInline = true;
   video.preload = 'auto';
+  video.style.position = 'fixed';
+  video.style.left = '-9999px';
+  video.style.top = '0';
+  video.style.width = '2px';
+  video.style.height = '2px';
+  video.style.opacity = '0.01';
+  video.style.pointerEvents = 'none';
+  document.body.appendChild(video);
   video.src = objectUrl;
 
   let recorder: MediaRecorder | null = null;
   let rafId = 0;
+  let rvfcId = 0;
   let streamToStop: MediaStream | null = null;
 
   try {
@@ -602,7 +612,7 @@ async function compressVideoViaCanvasFallback(
 
     streamToStop = new MediaStream(tracks);
     const chunks: BlobPart[] = [];
-    const targetVideoBps = bitrateCap ?? computeTargetVideoBps(totalDur);
+    const targetVideoBps = Math.min(bitrateCap ?? computeTargetVideoBps(totalDur), 1_000_000);
     recorder = new MediaRecorder(streamToStop, {
       mimeType: chosenMime,
       videoBitsPerSecond: targetVideoBps,
@@ -649,31 +659,55 @@ async function compressVideoViaCanvasFallback(
       };
     });
 
-    recorder.start(400);
+    recorder.start(800);
     await video.play();
     const playStartedAt = Date.now();
 
     let finishClip = () => {};
-    const drawFrame = () => {
+    const frameIntervalMs = 1000 / TARGET_VIDEO_FPS;
+    let lastDrawnAt = 0;
+    const renderCanvasFrame = (now: number) => {
       if (signal?.aborted) return;
-      ctx.drawImage(video, 0, 0, targetW, targetH);
-      const ratio = totalDur > 0 ? Math.min(1, Math.max(0, video.currentTime / totalDur)) : 0;
-      const rawPct = Math.round(ratio * 100);
-      onProgress?.(Math.min(35, Math.round(ratio * 35)));
-      onStatus?.(
-        needsTrim
-          ? `Découpe ${effectiveMaxDur} s & compression (${rawPct}%)...`
-          : `Compression vidéo (${rawPct}%)...`
-      );
+      if (lastDrawnAt === 0 || now - lastDrawnAt >= frameIntervalMs - 1) {
+        lastDrawnAt = now;
+        ctx.drawImage(video, 0, 0, targetW, targetH);
+        const ratio = totalDur > 0 ? Math.min(1, Math.max(0, video.currentTime / totalDur)) : 0;
+        const rawPct = Math.round(ratio * 100);
+        onProgress?.(Math.min(35, Math.round(ratio * 35)));
+        onStatus?.(
+          needsTrim
+            ? `Découpe ${effectiveMaxDur} s & compression (${rawPct}%)...`
+            : `Compression vidéo (${rawPct}%)...`
+        );
+      }
       if (video.currentTime >= totalDur || Date.now() - playStartedAt >= totalDur * 1000 + 350) {
         finishClip();
         return;
       }
-      if (!video.paused && !video.ended) {
-        rafId = window.requestAnimationFrame(drawFrame);
-      }
     };
-    rafId = window.requestAnimationFrame(drawFrame);
+
+    const videoWithRvfc = video as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: (now: number) => void) => number;
+      cancelVideoFrameCallback?: (id: number) => void;
+    };
+
+    if (typeof videoWithRvfc.requestVideoFrameCallback === 'function') {
+      const onVideoFrame = (now: number) => {
+        renderCanvasFrame(now);
+        if (!signal?.aborted && !video.paused && !video.ended && video.currentTime < totalDur) {
+          rvfcId = videoWithRvfc.requestVideoFrameCallback!(onVideoFrame);
+        }
+      };
+      rvfcId = videoWithRvfc.requestVideoFrameCallback(onVideoFrame);
+    } else {
+      const drawFrame = (now: number) => {
+        renderCanvasFrame(now);
+        if (!signal?.aborted && !video.paused && !video.ended && video.currentTime < totalDur) {
+          rafId = window.requestAnimationFrame(drawFrame);
+        }
+      };
+      rafId = window.requestAnimationFrame(drawFrame);
+    }
 
     await new Promise<void>((resolve) => {
       let done = false;
@@ -736,10 +770,21 @@ async function compressVideoViaCanvasFallback(
     return null;
   } finally {
     window.cancelAnimationFrame(rafId);
+    const videoWithRvfc = video as HTMLVideoElement & {
+      cancelVideoFrameCallback?: (id: number) => void;
+    };
+    if (rvfcId && typeof videoWithRvfc.cancelVideoFrameCallback === 'function') {
+      try {
+        videoWithRvfc.cancelVideoFrameCallback(rvfcId);
+      } catch {
+        // ignore
+      }
+    }
     try {
       video.pause();
       video.removeAttribute('src');
       video.load();
+      video.remove();
     } catch {
       // ignore cleanup errors
     }
@@ -837,7 +882,15 @@ async function compressVideoInBrowser(
       const scale = Math.min(1, maxW / displayW, maxH / displayH);
       const targetW = Math.max(2, Math.round((displayW * scale) / 2) * 2);
       const targetH = Math.max(2, Math.round((displayH * scale) / 2) * 2);
-      const targetFps = TARGET_VIDEO_FPS;
+      const videoPacketStats = await videoTrack.computePacketStats(90).catch(() => null);
+      const sourceFps =
+        videoPacketStats &&
+        Number.isFinite(videoPacketStats.averagePacketRate) &&
+        videoPacketStats.averagePacketRate > 1 &&
+        videoPacketStats.averagePacketRate < 240
+          ? videoPacketStats.averagePacketRate
+          : TARGET_VIDEO_FPS;
+      const targetFps = sourceFps > TARGET_VIDEO_FPS + 2 ? TARGET_VIDEO_FPS : undefined;
       const targetVideoBps = Math.min(
         passConfig.bitrateCap,
         computeTargetVideoBps(clipSeconds, 18.5 * 1024 * 1024)
@@ -852,7 +905,7 @@ async function compressVideoInBrowser(
         width: targetW,
         height: targetH,
         quality: videoQuality,
-        frameRate: targetFps,
+        ...(targetFps ? { frameRate: targetFps } : {}),
       });
 
       if (!videoCodec) {
@@ -863,19 +916,17 @@ async function compressVideoInBrowser(
       let audioOptions: import('mediabunny').ConversionAudioOptions | undefined;
 
       if (audioTrack) {
-        const canDecodeAudio = await audioTrack.canDecode();
-        if (!canDecodeAudio) {
-          return { status: 'fallback' };
-        }
         const inAudioCodec = await audioTrack.getCodec();
         const audioStats = await audioTrack.computePacketStats(120).catch(() => null);
         const canCopyAac =
           inAudioCodec === 'aac' &&
-          audioStats !== null &&
-          audioStats.averageBitrate > 0 &&
-          audioStats.averageBitrate <= 128_000;
+          (!audioStats || audioStats.averageBitrate <= 256_000);
 
         if (!canCopyAac) {
+          const canDecodeAudio = await audioTrack.canDecode();
+          if (!canDecodeAudio) {
+            return { status: 'fallback' };
+          }
           const encodableAudio = await mb.getFirstEncodableAudioCodec(['aac'], {
             quality: new mb.Quality({ bitrate: passConfig.audioBitrate, bitrateMode: 'variable' }),
             numberOfChannels: 2,
@@ -910,7 +961,8 @@ async function compressVideoInBrowser(
           width: targetW,
           height: targetH,
           fit: 'contain',
-          frameRate: targetFps,
+          ...(targetFps ? { frameRate: targetFps } : {}),
+          keyFrameInterval: 2,
           quality: videoQuality,
           hardwareAcceleration: 'prefer-hardware',
           forceTranscode: true,
@@ -1064,7 +1116,7 @@ async function compressVideoInBrowser(
 
   // Pass 2: if output still exceeds 20 Mo (e.g. VBR overshoot on hardware encoder), tighten bitrate & 540p
   onStatus?.('Réduction supplémentaire sous 20 Mo...');
-  const tighterBps = Math.min(850_000, computeTargetVideoBps(pass1.clipSeconds, 14 * 1024 * 1024));
+  const tighterBps = Math.min(700_000, computeTargetVideoBps(pass1.clipSeconds, 14 * 1024 * 1024));
   const pass2 = await runMediabunnyPass({
     maxShortEdge: 540,
     bitrateCap: tighterBps,
@@ -1351,23 +1403,11 @@ export function startPreparedVideoPreupload(
   };
 }
 
-const prefetchedVideoUrls = new Set<string>();
-const MAX_PREFETCHED_URLS = 60;
-
 export function prefetchVideoHead(url?: string): void {
-  if (!url || !url.startsWith('https://') || prefetchedVideoUrls.has(url)) {
+  if (!url || !url.startsWith('https://')) {
     return;
   }
-  if (prefetchedVideoUrls.size >= MAX_PREFETCHED_URLS) {
-    const oldest = prefetchedVideoUrls.values().next().value;
-    if (oldest) prefetchedVideoUrls.delete(oldest);
-  }
-  prefetchedVideoUrls.add(url);
-  void fetch(url, {
-    headers: { Range: 'bytes=0-262143' },
-  }).catch(() => {
-    prefetchedVideoUrls.delete(url);
-  });
+  warmUpcomingVideos([{ videoUrl: url }]);
 }
 
 function inferExtensionFromMime(mimeType: string, fallback = 'mp4'): string {
