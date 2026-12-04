@@ -74,6 +74,7 @@ import {
 import { buildWhatsAppUrl } from '../lib/whatsapp';
 import type {
   ChatTarget,
+  ProfileViewTarget,
   TabId,
   TechnicianProfile,
   UserAccount,
@@ -126,6 +127,7 @@ interface VideosViewProps {
   onOpenCreateStory?: () => void;
   allTechnicians?: TechnicianProfile[];
   onViewTechnician?: (tech: TechnicianProfile) => void;
+  onOpenProfile?: (target: ProfileViewTarget) => void;
   onNavigateTab?: (tab: TabId) => void;
   onOpenPhotos?: (photos: LightboxPhoto[], initialIndex: number) => void;
   createTriggerCount?: number;
@@ -160,6 +162,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
   onOpenCreateStory,
   allTechnicians = [],
   onViewTechnician,
+  onOpenProfile,
   onNavigateTab,
   onOpenPhotos,
   createTriggerCount = 0,
@@ -573,6 +576,17 @@ export const VideosView: React.FC<VideosViewProps> = ({
 
   const openAuthorProfile = (video: VideoPost) => {
     const uid = video.authorUid || video.technicianId;
+    if (onOpenProfile) {
+      onOpenProfile({
+        uid,
+        name: video.authorName,
+        avatarUrl: video.authorAvatarUrl,
+        whatsappPhone: video.whatsappPhone,
+        city: video.city,
+        specialty: video.category,
+      });
+      return;
+    }
     setAuthorModal({
       uid,
       name: video.authorName,
@@ -1766,16 +1780,39 @@ export const VideosView: React.FC<VideosViewProps> = ({
             <div className="space-y-2">
               {visibleComments.map((c) => (
                 <div key={c.id} className="flex items-start gap-2">
-                  <StoryAvatarVisual
-                    name={c.authorName}
-                    avatarUrl={c.authorAvatarUrl}
-                    size="xs"
-                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenProfile?.({
+                        uid: c.authorUid,
+                        name: c.authorName,
+                        avatarUrl: c.authorAvatarUrl,
+                      })
+                    }
+                    className="shrink-0 cursor-pointer rounded-full hover:opacity-90"
+                    aria-label={`Voir le profil de ${c.authorName}`}
+                  >
+                    <StoryAvatarVisual
+                      name={c.authorName}
+                      avatarUrl={c.authorAvatarUrl}
+                      size="xs"
+                    />
+                  </button>
                   <div className="min-w-0 flex-1">
                     <div className="inline-block max-w-full rounded-2xl bg-slate-100 dark:bg-[#18305E] px-3 py-2">
-                      <p className="text-xs font-bold text-slate-900 dark:text-white">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenProfile?.({
+                            uid: c.authorUid,
+                            name: c.authorName,
+                            avatarUrl: c.authorAvatarUrl,
+                          })
+                        }
+                        className="text-xs font-bold text-slate-900 dark:text-white hover:underline cursor-pointer text-left"
+                      >
                         {c.authorName}
-                      </p>
+                      </button>
                       <p className="text-xs text-slate-800 dark:text-slate-100 leading-relaxed break-words">
                         {c.text}
                       </p>
@@ -2404,7 +2441,11 @@ export const VideosView: React.FC<VideosViewProps> = ({
                             >
                               <button
                                 type="button"
-                                onClick={() => onViewTechnician?.(tech)}
+                                onClick={() =>
+                                  onOpenProfile
+                                    ? onOpenProfile({ uid: tech.uid, technician: tech })
+                                    : onViewTechnician?.(tech)
+                                }
                                 className="flex flex-col items-center text-center gap-1.5 cursor-pointer"
                               >
                                 <StoryAvatarVisual
@@ -2505,7 +2546,11 @@ export const VideosView: React.FC<VideosViewProps> = ({
                     <div key={tech.id} className="flex items-center justify-between gap-2">
                       <button
                         type="button"
-                        onClick={() => onViewTechnician?.(tech)}
+                        onClick={() =>
+                          onOpenProfile
+                            ? onOpenProfile({ uid: tech.uid, technician: tech })
+                            : onViewTechnician?.(tech)
+                        }
                         className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
                       >
                         <StoryAvatarVisual
@@ -3117,13 +3162,40 @@ export const VideosView: React.FC<VideosViewProps> = ({
                         key={c.id}
                         className="flex items-start gap-2.5 bg-slate-50 rounded-2xl p-3 border border-slate-200 dark:bg-[#152B56] dark:border-white/10"
                       >
-                        <StoryAvatarVisual
-                          name={c.authorName}
-                          avatarUrl={c.authorAvatarUrl}
-                          size="xs"
-                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCommentsVideoId(null);
+                            onOpenProfile?.({
+                              uid: c.authorUid,
+                              name: c.authorName,
+                              avatarUrl: c.authorAvatarUrl,
+                            });
+                          }}
+                          className="shrink-0 cursor-pointer rounded-full hover:opacity-90"
+                          aria-label={`Voir le profil de ${c.authorName}`}
+                        >
+                          <StoryAvatarVisual
+                            name={c.authorName}
+                            avatarUrl={c.authorAvatarUrl}
+                            size="xs"
+                          />
+                        </button>
                         <div className="min-w-0 flex-1">
-                          <p className="text-xs font-bold text-blue-700 dark:text-blue-300">{c.authorName}</p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCommentsVideoId(null);
+                              onOpenProfile?.({
+                                uid: c.authorUid,
+                                name: c.authorName,
+                                avatarUrl: c.authorAvatarUrl,
+                              });
+                            }}
+                            className="text-xs font-bold text-blue-700 dark:text-blue-300 hover:underline cursor-pointer text-left"
+                          >
+                            {c.authorName}
+                          </button>
                           <p className="text-xs text-slate-800 dark:text-slate-100 mt-0.5 leading-relaxed">{c.text}</p>
                         </div>
                       </div>

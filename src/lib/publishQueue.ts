@@ -1,6 +1,5 @@
 import type {
   CompressedImageResult,
-  PreparedAudioResult,
   PreparedVideoResult,
   VideoPreuploadController,
 } from './mediaCompression';
@@ -36,10 +35,6 @@ export interface BackgroundStoryPublishPayload {
   preparedImage: CompressedImageResult | null;
   preparedVideo: PreparedVideoResult | null;
   preuploadController: VideoPreuploadController | null;
-  preparedAudio?: PreparedAudioResult | null;
-  audioStartSeconds?: number;
-  audioMixMode?: 'replace' | 'mix';
-  photoStoryDurationSeconds?: number;
 }
 
 export interface BackgroundPublishTask {

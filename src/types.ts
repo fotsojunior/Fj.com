@@ -277,6 +277,16 @@ export interface ChatTarget {
   contextTitle?: string;
 }
 
+export interface ProfileViewTarget {
+  uid: string;
+  name?: string;
+  avatarUrl?: string;
+  whatsappPhone?: string;
+  city?: string;
+  specialty?: string;
+  technician?: TechnicianProfile;
+}
+
 export type NotificationType =
   | 'message'
   | 'service_request'

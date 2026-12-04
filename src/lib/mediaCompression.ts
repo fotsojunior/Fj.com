@@ -3,7 +3,6 @@ import { uploadBlobToFjTechMedia } from './supabase';
 export const MAX_VIDEO_OUTPUT_BYTES = 20 * 1024 * 1024; // 20 Mo max après découpe/compression
 export const MAX_VIDEO_INPUT_BYTES = 35 * 1024 * 1024; // 35 Mo seuil d'entrée standard
 export const MAX_VIDEO_RAW_INPUT_BYTES = 200 * 1024 * 1024; // 200 Mo max brut avant découpe/compression auto
-export const MAX_AUDIO_INPUT_BYTES = 30 * 1024 * 1024; // 30 Mo max
 export const MAX_VIDEO_DURATION_SECONDS = 30; // 30 secondes max
 export const MAX_VIDEO_HEIGHT = 720; // 720p max
 export const TARGET_VIDEO_FPS = 24; // 24 fps max
@@ -44,17 +43,6 @@ export interface CompressedImageResult {
   previewUrl: string;
   width: number;
   height: number;
-}
-
-export interface PreparedAudioResult {
-  audioBlob: Blob;
-  audioMimeType: string;
-  fileExtension: string;
-  fileName: string;
-  durationSeconds: number;
-  durationLabel: string;
-  previewUrl: string;
-  sizeBytes: number;
 }
 
 export interface PreparedVideoResult {
@@ -467,115 +455,6 @@ export async function inspectAndPrepareVideo(
     wasCompressed: needsTranscode,
     previewPlayable,
     needsServerProbe,
-  };
-}
-
-export function isSupportedAudioFile(file: File): boolean {
-  const rawMime = file.type.split(';')[0].trim().toLowerCase();
-  if (rawMime.startsWith('video/') || rawMime.startsWith('image/')) return false;
-  if (rawMime.startsWith('audio/')) return true;
-  if (!rawMime || rawMime === 'application/octet-stream') {
-    return /\.(mp3|m4a|aac|wav|ogg|opus|weba|flac|amr)$/i.test(file.name);
-  }
-  return false;
-}
-
-function inferAudioMimeAndExt(file: File): { mimeType: string; ext: string } {
-  const raw = file.type.split(';')[0].trim().toLowerCase();
-  const extMatch = /\.([a-z0-9]+)$/i.exec(file.name);
-  const rawExt = extMatch ? extMatch[1].toLowerCase() : '';
-  const cleanExt = rawExt === 'weba' ? 'webm' : rawExt;
-
-  const mimeToExt: Record<string, string> = {
-    'audio/mpeg': 'mp3',
-    'audio/mp3': 'mp3',
-    'audio/mp4': 'm4a',
-    'audio/x-m4a': 'm4a',
-    'audio/m4a': 'm4a',
-    'audio/aac': 'aac',
-    'audio/x-aac': 'aac',
-    'audio/wav': 'wav',
-    'audio/x-wav': 'wav',
-    'audio/wave': 'wav',
-    'audio/ogg': 'ogg',
-    'audio/opus': 'opus',
-    'audio/webm': 'webm',
-    'audio/flac': 'flac',
-    'audio/x-flac': 'flac',
-    'audio/3gpp': '3gp',
-    'audio/amr': 'amr',
-  };
-
-  if (raw && mimeToExt[raw]) {
-    return { mimeType: raw, ext: mimeToExt[raw] };
-  }
-  const extToMime: Record<string, string> = {
-    mp3: 'audio/mpeg',
-    m4a: 'audio/mp4',
-    aac: 'audio/aac',
-    wav: 'audio/wav',
-    ogg: 'audio/ogg',
-    opus: 'audio/opus',
-    webm: 'audio/webm',
-    flac: 'audio/flac',
-    '3gp': 'audio/3gpp',
-    amr: 'audio/amr',
-  };
-  if (cleanExt && extToMime[cleanExt]) {
-    return { mimeType: raw || extToMime[cleanExt], ext: cleanExt };
-  }
-  return { mimeType: raw || 'audio/mpeg', ext: cleanExt || 'mp3' };
-}
-
-export async function inspectAndPrepareAudio(file: File): Promise<PreparedAudioResult> {
-  if (!isSupportedAudioFile(file)) {
-    throw new Error('Veuillez choisir un fichier audio valide (MP3, M4A, AAC, WAV, OGG).');
-  }
-  if (file.size <= 0) {
-    throw new Error('Ce fichier audio est vide.');
-  }
-  if (file.size > MAX_AUDIO_INPUT_BYTES) {
-    throw new Error(
-      `Cette musique pèse ${formatFileSize(file.size)}, ce qui dépasse la limite de 30 Mo.`
-    );
-  }
-
-  const { mimeType, ext } = inferAudioMimeAndExt(file);
-  const previewUrl = URL.createObjectURL(file);
-
-  const durationSeconds = await new Promise<number>((resolve) => {
-    const audio = document.createElement('audio');
-    audio.preload = 'metadata';
-    let settled = false;
-    const finish = (dur: number) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      audio.removeAttribute('src');
-      audio.load();
-      resolve(dur);
-    };
-    const timer = window.setTimeout(() => finish(0), 5000);
-    audio.onloadedmetadata = () => {
-      const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
-      finish(dur);
-    };
-    audio.onerror = () => finish(0);
-    audio.src = previewUrl;
-  });
-
-  const cleanName = file.name.replace(/\.[^.]+$/, '').trim() || 'Musique sélectionnée';
-  const roundedDuration = durationSeconds > 0 ? Math.max(1, Math.round(durationSeconds)) : 0;
-
-  return {
-    audioBlob: file,
-    audioMimeType: mimeType,
-    fileExtension: ext,
-    fileName: cleanName.slice(0, 80),
-    durationSeconds: roundedDuration,
-    durationLabel: roundedDuration > 0 ? formatDurationLabel(roundedDuration) : 'Audio',
-    previewUrl,
-    sizeBytes: file.size,
   };
 }
 
@@ -1470,55 +1349,6 @@ export function startPreparedVideoPreupload(
     },
     getSnapshot: () => ({ percent: lastPercent, status: lastStatus }),
   };
-}
-
-export async function mergeAndUploadStoryMedia(options: {
-  preparedImage?: CompressedImageResult | null;
-  preparedVideo?: PreparedVideoResult | null;
-  preparedAudio: PreparedAudioResult;
-  audioStartSeconds?: number;
-  audioMixMode?: 'replace' | 'mix';
-  photoDurationSeconds?: number;
-  onProgress?: (percent: number) => void;
-  onStatus?: (status: string) => void;
-  signal?: AbortSignal;
-}): Promise<UploadedVideoMedia> {
-  const { preparedImage, preparedVideo, onProgress, onStatus, signal } = options;
-
-  if (signal?.aborted) throw createAbortError();
-
-  if (preparedVideo) {
-    return uploadPreparedVideoMedia(
-      preparedVideo,
-      onProgress,
-      onStatus,
-      signal,
-      MAX_VIDEO_DURATION_SECONDS,
-      'statuts'
-    );
-  }
-
-  if (preparedImage) {
-    const url = await uploadCompressedMedia(
-      preparedImage.blob,
-      preparedImage.mimeType,
-      onProgress,
-      onStatus,
-      signal,
-      'statuts',
-      'statut.webp'
-    );
-    return {
-      videoUrl: url,
-      thumbnailUrl: url,
-      finalSizeBytes: preparedImage.blob.size,
-      originalSizeBytes: preparedImage.blob.size,
-      wasCompressed: true,
-      durationSeconds: 15,
-    };
-  }
-
-  throw new Error('Photo ou vidéo manquante pour le statut.');
 }
 
 const prefetchedVideoUrls = new Set<string>();

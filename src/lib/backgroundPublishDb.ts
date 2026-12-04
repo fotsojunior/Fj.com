@@ -22,12 +22,6 @@ export interface BgPublishJobRecord {
   thumbnailMimeType: string;
   imageBlob: Blob | null;
   imageMimeType: string;
-  audioBlob?: Blob | null;
-  audioMimeType?: string;
-  audioFileExtension?: string;
-  audioStartSeconds?: number;
-  audioMixMode?: 'replace' | 'mix';
-  photoStoryDurationSeconds?: number;
   uploadedVideoUrl: string;
   uploadedThumbnailUrl: string;
   uploadedImageUrl: string;

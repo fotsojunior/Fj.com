@@ -14,16 +14,11 @@ import {
   Maximize2,
   MessageCircle,
   MessageSquarePlus,
-  Music,
-  Pause,
-  Play,
   Send,
   ShieldCheck,
   Star,
   UserCheck,
   UserPlus,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -36,16 +31,12 @@ import { getTimestampMillis, isValidFirestoreId } from '../lib/notifications';
 import { dispatchBackgroundPushNotification } from '../lib/pushNotifications';
 import {
   compressImageFile,
-  formatDurationLabel,
   formatFileSize,
-  inspectAndPrepareAudio,
   inspectAndPrepareVideo,
-  isSupportedAudioFile,
   isSupportedVideoFile,
   MAX_VIDEO_DURATION_SECONDS,
   startPreparedVideoPreupload,
   type CompressedImageResult,
-  type PreparedAudioResult,
   type PreparedVideoResult,
   type VideoPreuploadController,
 } from '../lib/mediaCompression';
@@ -99,11 +90,6 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
 
   const [preparedImage, setPreparedImage] = useState<CompressedImageResult | null>(null);
   const [preparedVideo, setPreparedVideo] = useState<PreparedVideoResult | null>(null);
-  const [preparedAudio, setPreparedAudio] = useState<PreparedAudioResult | null>(null);
-  const [audioStartSeconds, setAudioStartSeconds] = useState(0);
-  const [audioMixMode, setAudioMixMode] = useState<'replace' | 'mix'>('replace');
-  const [photoDurationSeconds, setPhotoDurationSeconds] = useState(0);
-  const [isAudioPreviewPlaying, setIsAudioPreviewPlaying] = useState(false);
   const [mediaStatus, setMediaStatus] = useState('');
   const [uploadPercent, setUploadPercent] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
@@ -111,15 +97,10 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
 
   const preparedImageRef = useRef<CompressedImageResult | null>(null);
   const preparedVideoRef = useRef<PreparedVideoResult | null>(null);
-  const preparedAudioRef = useRef<PreparedAudioResult | null>(null);
   const videoPreuploadRef = useRef<VideoPreuploadController | null>(null);
-  const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
-  const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
   const mediaSelectionTokenRef = useRef(0);
-  const audioSelectionTokenRef = useRef(0);
   preparedImageRef.current = preparedImage;
   preparedVideoRef.current = preparedVideo;
-  preparedAudioRef.current = preparedAudio;
 
   useEffect(() => {
     if (userAccount?.city) {
@@ -130,15 +111,11 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
   useEffect(() => {
     return () => {
       mediaSelectionTokenRef.current += 1;
-      audioSelectionTokenRef.current += 1;
       videoPreuploadRef.current?.abort();
       if (preparedImageRef.current) URL.revokeObjectURL(preparedImageRef.current.previewUrl);
       if (preparedVideoRef.current) {
         URL.revokeObjectURL(preparedVideoRef.current.previewUrl);
         URL.revokeObjectURL(preparedVideoRef.current.thumbnailPreviewUrl);
-      }
-      if (preparedAudioRef.current) {
-        URL.revokeObjectURL(preparedAudioRef.current.previewUrl);
       }
     };
   }, []);
@@ -152,46 +129,15 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  useEffect(() => {
-    if (!isOpen && audioPreviewRef.current && !audioPreviewRef.current.paused) {
-      audioPreviewRef.current.pause();
-      setIsAudioPreviewPlaying(false);
-    }
-  }, [isOpen]);
-
   if (!isOpen) return null;
 
   const displayName = (userAccount?.displayName || currentUser?.displayName || 'Membre FJ').trim();
   const avatarUrl = sanitizeMediaUrl(userAccount?.avatarUrl || currentUser?.photoURL || '');
 
-  const stopAudioPreview = () => {
-    if (audioPreviewRef.current) {
-      try {
-        audioPreviewRef.current.pause();
-      } catch {
-        // ignore audio pause errors
-      }
-    }
-    setIsAudioPreviewPlaying(false);
-  };
-
-  const clearAudio = () => {
-    audioSelectionTokenRef.current += 1;
-    stopAudioPreview();
-    if (preparedAudio) {
-      URL.revokeObjectURL(preparedAudio.previewUrl);
-    }
-    setPreparedAudio(null);
-    setAudioStartSeconds(0);
-    setAudioMixMode('replace');
-    setPhotoDurationSeconds(0);
-  };
-
   const clearMedia = (notifyCancel = false) => {
     mediaSelectionTokenRef.current += 1;
     videoPreuploadRef.current?.abort();
     videoPreuploadRef.current = null;
-    stopAudioPreview();
     if (preparedImage) URL.revokeObjectURL(preparedImage.previewUrl);
     if (preparedVideo) {
       URL.revokeObjectURL(preparedVideo.previewUrl);
@@ -203,109 +149,6 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
     setUploadPercent(null);
     if (notifyCancel) {
       setErrorMsg('Envoi de la vidéo annulé.');
-    }
-  };
-
-  const handleAudioChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setErrorMsg('');
-
-    if (!isSupportedAudioFile(file)) {
-      setErrorMsg('Choisissez un fichier audio valide (MP3, M4A, AAC, WAV, OGG).');
-      return;
-    }
-
-    const token = ++audioSelectionTokenRef.current;
-    stopAudioPreview();
-
-    try {
-      const audioData = await inspectAndPrepareAudio(file);
-      if (audioSelectionTokenRef.current !== token) {
-        URL.revokeObjectURL(audioData.previewUrl);
-        return;
-      }
-      if (preparedAudioRef.current) {
-        URL.revokeObjectURL(preparedAudioRef.current.previewUrl);
-      }
-      // If a raw video preupload was running, abort it so we upload+merge cleanly together on submit
-      if (videoPreuploadRef.current) {
-        videoPreuploadRef.current.abort();
-        videoPreuploadRef.current = null;
-        setUploadPercent(null);
-        if (preparedVideoRef.current) {
-          setMediaStatus(
-            `Vidéo + musique prêtes (${preparedVideoRef.current.durationLabel})`
-          );
-        }
-      } else if (preparedImageRef.current) {
-        setMediaStatus(
-          `Photo + musique prêtes (${formatFileSize(preparedImageRef.current.blob.size)})`
-        );
-      }
-      setPreparedAudio(audioData);
-      setAudioStartSeconds(0);
-    } catch (err) {
-      if (audioSelectionTokenRef.current === token) {
-        setErrorMsg(
-          err instanceof Error ? err.message : 'Impossible de lire ce fichier audio.'
-        );
-      }
-    }
-  };
-
-  const toggleAudioPreview = () => {
-    const audioEl = audioPreviewRef.current;
-    if (!audioEl || !preparedAudio) return;
-    if (!audioEl.paused) {
-      audioEl.pause();
-      setIsAudioPreviewPlaying(false);
-      return;
-    }
-    try {
-      const safeStart = Math.max(
-        0,
-        Math.min(
-          preparedAudio.durationSeconds > 1 ? preparedAudio.durationSeconds - 1 : 0,
-          audioStartSeconds
-        )
-      );
-      audioEl.currentTime = safeStart;
-      void audioEl.play().then(
-        () => setIsAudioPreviewPlaying(true),
-        () => setIsAudioPreviewPlaying(false)
-      );
-    } catch {
-      setIsAudioPreviewPlaying(false);
-    }
-  };
-
-  const syncAudioWithVideoSeekOrPlay = (shouldPlay: boolean) => {
-    const audioEl = audioPreviewRef.current;
-    const videoEl = videoPreviewRef.current;
-    if (!audioEl || !preparedAudio || !videoEl) return;
-    const targetTime = Math.max(0, audioStartSeconds + (videoEl.currentTime || 0));
-    const maxAudioTime =
-      preparedAudio.durationSeconds > 0
-        ? Math.max(0, preparedAudio.durationSeconds - 0.25)
-        : targetTime;
-    try {
-      audioEl.currentTime =
-        preparedAudio.durationSeconds > 0 && targetTime > maxAudioTime && audioStartSeconds < 0.5
-          ? targetTime % preparedAudio.durationSeconds
-          : Math.min(targetTime, maxAudioTime);
-      if (shouldPlay) {
-        void audioEl.play().then(
-          () => setIsAudioPreviewPlaying(true),
-          () => {}
-        );
-      } else {
-        audioEl.pause();
-        setIsAudioPreviewPlaying(false);
-      }
-    } catch {
-      // ignore preview sync error
     }
   };
 
@@ -343,7 +186,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
           return;
         }
         setPreparedVideo(videoData);
-        if (currentUser && !preparedAudioRef.current) {
+        if (currentUser) {
           setUploadPercent(0);
           setMediaStatus(
             `Préparation en arrière-plan · ${videoData.durationLabel} (${formatFileSize(videoData.videoBlob.size)})`
@@ -461,27 +304,15 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
 
     const handedOffImage = storyMode === 'media' ? preparedImage : null;
     const handedOffVideo = storyMode === 'media' ? preparedVideo : null;
-    const handedOffAudio = storyMode === 'media' ? preparedAudio : null;
-    const handedOffPreupload =
-      storyMode === 'media' && !handedOffAudio ? videoPreuploadRef.current : null;
-    const handedOffAudioStart = audioStartSeconds;
-    const handedOffAudioMixMode = audioMixMode;
-    const handedOffPhotoDuration = photoDurationSeconds;
-
-    stopAudioPreview();
+    const handedOffPreupload = storyMode === 'media' ? videoPreuploadRef.current : null;
 
     if (storyMode === 'text') {
       clearMedia();
-      clearAudio();
     } else {
-      if (handedOffAudio && videoPreuploadRef.current) {
-        videoPreuploadRef.current.abort();
-      }
       // Detach ownership BEFORE resetting local UI state so unmount does NOT abort active upload
       videoPreuploadRef.current = null;
       preparedImageRef.current = null;
       preparedVideoRef.current = null;
-      preparedAudioRef.current = null;
       if (handedOffImage) {
         URL.revokeObjectURL(handedOffImage.previewUrl);
       }
@@ -489,19 +320,12 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
         URL.revokeObjectURL(handedOffVideo.previewUrl);
         URL.revokeObjectURL(handedOffVideo.thumbnailPreviewUrl);
       }
-      if (handedOffAudio) {
-        URL.revokeObjectURL(handedOffAudio.previewUrl);
-      }
     }
 
     setTitle('');
     setCaption('');
     setPreparedImage(null);
     setPreparedVideo(null);
-    setPreparedAudio(null);
-    setAudioStartSeconds(0);
-    setAudioMixMode('replace');
-    setPhotoDurationSeconds(0);
     setMediaStatus('');
     setUploadPercent(null);
     setErrorMsg('');
@@ -520,10 +344,6 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
       preparedImage: handedOffImage,
       preparedVideo: handedOffVideo,
       preuploadController: handedOffPreupload,
-      preparedAudio: handedOffAudio,
-      audioStartSeconds: handedOffAudioStart,
-      audioMixMode: handedOffAudioMixMode,
-      photoStoryDurationSeconds: handedOffPhotoDuration,
     });
   };
 
@@ -665,28 +485,6 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
 
             {storyMode === 'media' && (
               <div className="bg-slate-50 border border-slate-200 dark:bg-[#152B56] dark:border-white/15 rounded-2xl p-3 space-y-2.5">
-                {preparedAudio && (
-                  <audio
-                    ref={audioPreviewRef}
-                    src={preparedAudio.previewUrl}
-                    preload="metadata"
-                    onEnded={() => setIsAudioPreviewPlaying(false)}
-                    onTimeUpdate={(e) => {
-                      const el = e.currentTarget;
-                      const maxWindow =
-                        preparedVideo && preparedVideo.durationSeconds > 0
-                          ? preparedVideo.durationSeconds
-                          : photoDurationSeconds > 0
-                            ? photoDurationSeconds
-                            : MAX_VIDEO_DURATION_SECONDS;
-                      if (el.currentTime >= audioStartSeconds + maxWindow) {
-                        el.pause();
-                        setIsAudioPreviewPlaying(false);
-                      }
-                    }}
-                    className="hidden"
-                  />
-                )}
 
                 {!preparedImage && !preparedVideo ? (
                   <label className="w-full min-h-[120px] px-4 py-5 rounded-xl bg-white hover:bg-blue-50/70 border-2 border-dashed border-slate-300 hover:border-blue-400 dark:bg-[#102145] dark:hover:bg-[#193368] dark:border-white/20 flex flex-col items-center justify-center gap-2 text-center cursor-pointer transition-colors">
@@ -715,20 +513,6 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                           alt="Aperçu du statut"
                           className="w-full max-h-56 object-contain bg-black"
                         />
-                        {preparedAudio && (
-                          <button
-                            type="button"
-                            onClick={toggleAudioPreview}
-                            className="absolute bottom-2.5 left-2.5 px-3 py-1.5 rounded-full bg-black/75 hover:bg-black text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-md cursor-pointer"
-                          >
-                            {isAudioPreviewPlaying ? (
-                              <Pause className="w-3.5 h-3.5 fill-white" />
-                            ) : (
-                              <Play className="w-3.5 h-3.5 fill-white" />
-                            )}
-                            <span className="max-w-[170px] truncate">{preparedAudio.fileName}</span>
-                          </button>
-                        )}
                         <button
                           type="button"
                           onClick={() => clearMedia(false)}
@@ -755,20 +539,11 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                           </div>
                         ) : (
                           <video
-                            ref={videoPreviewRef}
                             src={preparedVideo.previewUrl}
                             poster={preparedVideo.thumbnailPreviewUrl}
                             controls
                             playsInline
-                            muted={Boolean(preparedAudio && audioMixMode === 'replace')}
                             preload="metadata"
-                            onPlay={() => syncAudioWithVideoSeekOrPlay(true)}
-                            onPause={() => syncAudioWithVideoSeekOrPlay(false)}
-                            onSeeked={() => {
-                              const playing = Boolean(videoPreviewRef.current && !videoPreviewRef.current.paused);
-                              syncAudioWithVideoSeekOrPlay(playing);
-                            }}
-                            onEnded={() => syncAudioWithVideoSeekOrPlay(false)}
                             className="w-full max-h-56 rounded-xl bg-black"
                           />
                         )}
@@ -787,26 +562,22 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="text-slate-600 dark:text-slate-200 font-medium flex items-center gap-1.5 min-w-0 truncate">
-                          {uploadPercent === 100 || preparedAudio ? (
+                          {uploadPercent === 100 ? (
                             <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
                           ) : (
                             <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
                           )}
                           <span className="truncate">
-                            {preparedAudio
-                              ? preparedVideo
-                                ? `Vidéo + musique prêtes (${preparedVideo.durationLabel})`
-                                : `Photo + musique prêtes (${formatFileSize(preparedImage?.blob.size || 0)})`
-                              : preparedVideo
-                                ? uploadPercent === 100
-                                  ? mediaStatus || `Vidéo prête · ${preparedVideo.durationLabel}`
-                                  : mediaStatus || `Vidéo sélectionnée · ${formatFileSize(preparedVideo.videoBlob.size)}`
-                                : mediaStatus || 'Photo prête'}
+                            {preparedVideo
+                              ? uploadPercent === 100
+                                ? mediaStatus || `Vidéo prête · ${preparedVideo.durationLabel}`
+                                : mediaStatus || `Vidéo sélectionnée · ${formatFileSize(preparedVideo.videoBlob.size)}`
+                              : mediaStatus || 'Photo prête'}
                           </span>
                         </span>
 
                         <div className="flex items-center gap-2.5 shrink-0">
-                          {!preparedAudio && preparedVideo && uploadPercent !== null && uploadPercent < 100 && (
+                          {preparedVideo && uploadPercent !== null && uploadPercent < 100 && (
                             <>
                               <span className="text-[11px] font-extrabold tabular-nums text-[#2563EB] dark:text-blue-300">
                                 {uploadPercent}%
@@ -832,170 +603,12 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                         </div>
                       </div>
 
-                      {!preparedAudio && preparedVideo && uploadPercent !== null && uploadPercent < 100 && (
+                      {preparedVideo && uploadPercent !== null && uploadPercent < 100 && (
                         <div className="h-2 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
                           <div
                             className="h-full bg-[#2563EB] dark:bg-blue-400 transition-all duration-200"
                             style={{ width: `${Math.max(2, uploadPercent)}%` }}
                           />
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Gallery Music Merger Controls */}
-                    <div className="pt-2 border-t border-slate-200 dark:border-white/10">
-                      {!preparedAudio ? (
-                        <label className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 dark:bg-[#102145] dark:hover:bg-[#193368] dark:border-white/15 flex items-center justify-between gap-2 cursor-pointer transition-colors">
-                          <span className="flex items-center gap-2 min-w-0">
-                            <span className="w-7 h-7 rounded-lg bg-blue-100 text-[#2563EB] dark:bg-blue-500/20 dark:text-blue-300 flex items-center justify-center shrink-0">
-                              <Music className="w-4 h-4" />
-                            </span>
-                            <span className="text-xs font-semibold text-slate-800 dark:text-white truncate">
-                              Fusionner une musique (galerie Audio)
-                            </span>
-                          </span>
-                          <span className="text-[11px] font-bold text-[#2563EB] dark:text-blue-300 shrink-0">
-                            Choisir
-                          </span>
-                          <input
-                            type="file"
-                            accept="audio/*"
-                            onChange={handleAudioChange}
-                            className="sr-only"
-                          />
-                        </label>
-                      ) : (
-                        <div className="rounded-xl bg-white dark:bg-[#102145] border border-blue-200 dark:border-blue-400/30 p-2.5 space-y-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <button
-                                type="button"
-                                onClick={toggleAudioPreview}
-                                className="w-8 h-8 rounded-full bg-[#2563EB] hover:bg-blue-500 text-white flex items-center justify-center shrink-0 cursor-pointer"
-                                aria-label={isAudioPreviewPlaying ? 'Pause musique' : 'Écouter la musique'}
-                              >
-                                {isAudioPreviewPlaying ? (
-                                  <Pause className="w-3.5 h-3.5 fill-white" />
-                                ) : (
-                                  <Play className="w-3.5 h-3.5 fill-white" />
-                                )}
-                              </button>
-                              <div className="min-w-0">
-                                <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                                  {preparedAudio.fileName}
-                                </p>
-                                <p className="text-[11px] text-slate-500 dark:text-slate-300">
-                                  {preparedAudio.durationLabel} · {formatFileSize(preparedAudio.sizeBytes)}
-                                </p>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <label className="text-[11px] font-semibold text-[#2563EB] dark:text-blue-300 hover:underline cursor-pointer px-1.5 py-1">
-                                Changer
-                                <input
-                                  type="file"
-                                  accept="audio/*"
-                                  onChange={handleAudioChange}
-                                  className="sr-only"
-                                />
-                              </label>
-                              <button
-                                type="button"
-                                onClick={clearAudio}
-                                className="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-white/10 dark:hover:bg-white/20 dark:text-slate-200 flex items-center justify-center cursor-pointer"
-                                aria-label="Retirer la musique"
-                                title="Retirer la musique"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* Audio start trim slider */}
-                          {preparedAudio.durationSeconds > 10 && (
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
-                                <span>Début de l&apos;extrait</span>
-                                <span className="font-semibold text-[#2563EB] dark:text-blue-300">
-                                  {formatDurationLabel(audioStartSeconds)}
-                                </span>
-                              </div>
-                              <input
-                                type="range"
-                                min={0}
-                                max={Math.max(1, preparedAudio.durationSeconds - 5)}
-                                step={1}
-                                value={audioStartSeconds}
-                                onChange={(e) => {
-                                  const nextStart = Number(e.target.value) || 0;
-                                  setAudioStartSeconds(nextStart);
-                                  if (audioPreviewRef.current) {
-                                    audioPreviewRef.current.currentTime = nextStart;
-                                  }
-                                }}
-                                className="w-full accent-[#2563EB] cursor-pointer"
-                              />
-                            </div>
-                          )}
-
-                          {/* Photo duration selector OR Video audio mix mode */}
-                          {preparedImage && !preparedVideo && (
-                            <div className="flex items-center justify-between gap-2 flex-wrap">
-                              <span className="text-[11px] text-slate-600 dark:text-slate-300 font-medium">
-                                Durée du statut :
-                              </span>
-                              <div className="flex items-center gap-1">
-                                {[
-                                  { label: 'Auto', value: 0 },
-                                  { label: '15 s', value: 15 },
-                                  { label: '30 s', value: 30 },
-                                ].map((opt) => (
-                                  <button
-                                    key={opt.value}
-                                    type="button"
-                                    onClick={() => setPhotoDurationSeconds(opt.value)}
-                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
-                                      photoDurationSeconds === opt.value
-                                        ? 'bg-[#2563EB] text-white'
-                                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-white/10 dark:text-slate-200 dark:hover:bg-white/20'
-                                    }`}
-                                  >
-                                    {opt.label}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-
-                          {preparedVideo && (
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setAudioMixMode('replace')}
-                                className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                                  audioMixMode === 'replace'
-                                    ? 'bg-[#2563EB] text-white'
-                                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-white/10 dark:text-slate-200'
-                                }`}
-                              >
-                                <VolumeX className="w-3.5 h-3.5 shrink-0" />
-                                Remplacer le son
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setAudioMixMode('mix')}
-                                className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                                  audioMixMode === 'mix'
-                                    ? 'bg-[#2563EB] text-white'
-                                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-white/10 dark:text-slate-200'
-                                }`}
-                              >
-                                <Volume2 className="w-3.5 h-3.5 shrink-0" />
-                                Mixer les deux
-                              </button>
-                            </div>
-                          )}
                         </div>
                       )}
                     </div>

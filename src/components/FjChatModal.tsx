@@ -7,7 +7,7 @@ import { sendSupabaseFjMessage } from '../lib/supabaseDb';
 import { trackAnalyticsEvent } from '../lib/consentAnalytics';
 import { checkFormAntiSpam, HoneypotField } from '../lib/validation';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
-import type { ChatTarget, FjMessage, UserAccount } from '../types';
+import type { ChatTarget, FjMessage, ProfileViewTarget, UserAccount } from '../types';
 import { StoryAvatarVisual } from './StoryAvatarVisual';
 
 interface FjChatModalProps {
@@ -16,6 +16,7 @@ interface FjChatModalProps {
   currentUser: User | null;
   userAccount: UserAccount | null;
   onRequestAuth: () => void;
+  onOpenProfile?: (target: ProfileViewTarget) => void;
   onClose: () => void;
   onNotify: (msg: string) => void;
 }
@@ -26,6 +27,7 @@ export const FjChatModal: React.FC<FjChatModalProps> = ({
   currentUser,
   userAccount,
   onRequestAuth,
+  onOpenProfile,
   onClose,
   onNotify,
 }) => {
@@ -144,21 +146,35 @@ export const FjChatModal: React.FC<FjChatModalProps> = ({
         className="w-full sm:max-w-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#0F2145] dark:border-white/15 dark:text-white rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[88vh] flex flex-col overflow-hidden"
       >
         <div className="p-4 border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (!onOpenProfile) return;
+              onClose();
+              onOpenProfile({
+                uid: target.recipientUid,
+                name: target.recipientName,
+                avatarUrl: target.recipientAvatarUrl,
+                whatsappPhone: target.whatsappPhone,
+              });
+            }}
+            className="flex items-center gap-3 min-w-0 text-left cursor-pointer group"
+            aria-label={`Voir le profil de ${target.recipientName}`}
+          >
             <StoryAvatarVisual
               name={target.recipientName}
               avatarUrl={target.recipientAvatarUrl}
               size="sm"
             />
             <div className="min-w-0">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white group-hover:underline truncate">
                 Discuter avec {target.recipientName}
               </h3>
               {target.contextTitle && (
                 <p className="text-xs text-blue-600 dark:text-blue-300 truncate">{target.contextTitle}</p>
               )}
             </div>
-          </div>
+          </button>
 
           <div className="flex items-center gap-2 shrink-0">
             <a

@@ -52,6 +52,7 @@ import type {
   BoutiqueProduct,
   CartItem,
   ChatTarget,
+  ProfileViewTarget,
   ShopStorefront,
   UserAccount,
 } from '../types';
@@ -76,6 +77,7 @@ interface BoutiqueViewProps {
   onNotify: (msg: string) => void;
   onOpenPhotos: (photos: LightboxPhoto[], initialIndex: number) => void;
   onOpenChat: (target: ChatTarget) => void;
+  onOpenProfile?: (target: ProfileViewTarget) => void;
   onProductPublished?: (productTitle: string, shopName: string) => void;
 }
 
@@ -95,6 +97,7 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
   onNotify,
   onOpenPhotos,
   onOpenChat,
+  onOpenProfile,
   onProductPublished,
 }) => {
   const [search, setSearch] = useState('');
@@ -855,14 +858,27 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
                 <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
                   {activeShop.description}
                 </p>
-                <div className="flex items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenProfile?.({
+                      uid: activeShop.ownerUid,
+                      name: activeShop.ownerName,
+                      avatarUrl: activeShop.ownerAvatarUrl,
+                      whatsappPhone: activeShop.whatsappPhone,
+                      city: activeShop.city,
+                      specialty: activeShop.name,
+                    })
+                  }
+                  className="flex items-center gap-2 pt-0.5 text-left cursor-pointer hover:underline"
+                >
                   <StoryAvatarVisual
                     name={activeShop.ownerName}
                     avatarUrl={activeShop.ownerAvatarUrl}
                     size="xs"
                   />
                   <span className="text-xs text-slate-300">Boutique gérée par {activeShop.ownerName}</span>
-                </div>
+                </button>
               </div>
             </div>
 
@@ -1200,16 +1216,44 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
                       </span>
                     </button>
 
-                    <div className="flex items-center gap-1.5 min-w-0 shrink-0">
-                      <StoryAvatarVisual
-                        name={product.ownerName || 'FJ Cameroun'}
-                        avatarUrl={product.ownerAvatarUrl}
-                        size="xs"
-                      />
-                      <span className="text-[11px] text-slate-600 dark:text-slate-300 truncate max-w-[95px]">
-                        {product.ownerName || 'FJ Cameroun'}
-                      </span>
-                    </div>
+                    {product.ownerUid ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenProfile?.({
+                            uid: product.ownerUid!,
+                            name: product.ownerName,
+                            avatarUrl: product.ownerAvatarUrl,
+                            whatsappPhone: product.whatsappPhone,
+                            city: product.stockCity,
+                            specialty: product.shopName || 'Vendeur Boutique',
+                          });
+                        }}
+                        className="flex items-center gap-1.5 min-w-0 shrink-0 cursor-pointer hover:underline"
+                        aria-label={`Voir le profil de ${product.ownerName || 'vendeur'}`}
+                      >
+                        <StoryAvatarVisual
+                          name={product.ownerName || 'FJ Cameroun'}
+                          avatarUrl={product.ownerAvatarUrl}
+                          size="xs"
+                        />
+                        <span className="text-[11px] text-slate-600 dark:text-slate-300 truncate max-w-[95px]">
+                          {product.ownerName || 'FJ Cameroun'}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+                        <StoryAvatarVisual
+                          name={product.ownerName || 'FJ Cameroun'}
+                          avatarUrl={product.ownerAvatarUrl}
+                          size="xs"
+                        />
+                        <span className="text-[11px] text-slate-600 dark:text-slate-300 truncate max-w-[95px]">
+                          {product.ownerName || 'FJ Cameroun'}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   <div>

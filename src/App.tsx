@@ -42,7 +42,6 @@ import { FloatingHelpWidget } from './components/FloatingHelpWidget';
 import {
   CreateStoryModal,
   ServiceRequestModal,
-  TechnicianDetailModal,
 } from './components/Modals';
 import {
   IncomingNotificationBanner,
@@ -50,6 +49,7 @@ import {
 } from './components/NotificationsPanel';
 import { PhotoLightboxModal, type LightboxPhoto } from './components/PhotoLightboxModal';
 import { PostPublishModal } from './components/PostPublishModal';
+import { ProfileDetailModal } from './components/ProfileDetailModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { CategoryIcon, StoryAvatarVisual } from './components/StoryAvatarVisual';
 import { StoryViewerModal, type StoryGroup } from './components/StoryViewerModal';
@@ -127,7 +127,6 @@ import {
   formatDurationLabel,
   isUploadAbortError,
   MAX_VIDEO_DURATION_SECONDS,
-  mergeAndUploadStoryMedia,
   subscribeActiveMediaUploads,
   uploadCompressedMedia,
   uploadPreparedVideoMedia,
@@ -195,6 +194,7 @@ import type {
   FavoriteItem,
   FjMessage,
   FollowItem,
+  ProfileViewTarget,
   ReviewItem,
   ServiceRequest,
   ShopStorefront,
@@ -548,7 +548,7 @@ export default function App() {
     });
   }, []);
   const [createStoryOpen, setCreateStoryOpen] = useState(false);
-  const [detailTech, setDetailTech] = useState<TechnicianProfile | null>(null);
+  const [profileTarget, setProfileTarget] = useState<ProfileViewTarget | null>(null);
   const [requestedTechId, setRequestedTechId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     return new URLSearchParams(window.location.search).get('tech');
@@ -588,6 +588,10 @@ export default function App() {
     if (consumePostPublishAdEligibility()) {
       setPostPublishData(data);
     }
+  }, []);
+
+  const openUserProfile = useCallback((target: ProfileViewTarget) => {
+    setProfileTarget(target);
   }, []);
 
   const resultsSectionRef = useRef<HTMLDivElement | null>(null);
@@ -1789,34 +1793,18 @@ export default function App() {
 
       const durationSeconds = payload.preparedVideo
         ? Math.min(MAX_VIDEO_DURATION_SECONDS, Math.max(1, Math.round(payload.preparedVideo.durationSeconds)))
-        : payload.preparedAudio
-          ? Math.min(
-              MAX_VIDEO_DURATION_SECONDS,
-              Math.max(
-                1,
-                Math.round(
-                  payload.photoStoryDurationSeconds && payload.photoStoryDurationSeconds > 0
-                    ? payload.photoStoryDurationSeconds
-                    : payload.preparedAudio.durationSeconds || 30
-                )
-              )
-            )
-          : 0;
+        : 0;
 
       const initialSnap =
         payload.preuploadController && !payload.preuploadController.isAborted()
           ? payload.preuploadController.getSnapshot()
           : {
               percent: 0,
-              status: payload.preparedAudio
-                ? payload.preparedVideo
-                  ? 'Préparation vidéo + musique...'
-                  : 'Préparation photo + musique...'
-                : payload.preparedVideo
-                  ? 'Envoi de la vidéo du statut...'
-                  : payload.preparedImage
-                    ? 'Envoi de la photo du statut...'
-                    : 'Publication du statut...',
+              status: payload.preparedVideo
+                ? 'Envoi de la vidéo du statut...'
+                : payload.preparedImage
+                  ? 'Envoi de la photo du statut...'
+                  : 'Publication du statut...',
             };
 
       setPublishTasks((prev) => [
@@ -1844,7 +1832,7 @@ export default function App() {
         updatePublishTask(taskId, (t) => ({ ...t, statusText: status }));
       };
 
-      const preupload = payload.preparedAudio ? null : payload.preuploadController;
+      const preupload = payload.preuploadController;
       const preuploadResult =
         preupload && !preupload.isAborted() ? preupload.getResult() : null;
       const immediateUnsubscribe =
@@ -1882,12 +1870,6 @@ export default function App() {
             thumbnailMimeType: payload.preparedVideo?.thumbnailMimeType || 'image/jpeg',
             imageBlob: payload.preparedImage?.blob || null,
             imageMimeType: payload.preparedImage?.mimeType || 'image/webp',
-            audioBlob: payload.preparedAudio?.audioBlob || null,
-            audioMimeType: payload.preparedAudio?.audioMimeType || '',
-            audioFileExtension: payload.preparedAudio?.fileExtension || '',
-            audioStartSeconds: payload.audioStartSeconds || 0,
-            audioMixMode: payload.audioMixMode || 'replace',
-            photoStoryDurationSeconds: payload.photoStoryDurationSeconds || 0,
             uploadedVideoUrl: preuploadResult ? preuploadResult.videoUrl : '',
             uploadedThumbnailUrl: preuploadResult ? preuploadResult.thumbnailUrl : '',
             uploadedImageUrl: '',
@@ -1944,38 +1926,7 @@ export default function App() {
               let mediaUrl = '';
               let thumbnailUrl = latest?.uploadedThumbnailUrl || '';
 
-              if (payload.preparedAudio && (payload.preparedImage || payload.preparedVideo)) {
-                mediaType = 'video';
-                mediaUrl = latest?.uploadedVideoUrl || '';
-                if (!mediaUrl) {
-                  const merged = await mergeAndUploadStoryMedia({
-                    preparedImage: payload.preparedImage,
-                    preparedVideo: payload.preparedVideo,
-                    preparedAudio: payload.preparedAudio,
-                    audioStartSeconds: payload.audioStartSeconds || 0,
-                    audioMixMode: payload.audioMixMode || 'replace',
-                    photoDurationSeconds: payload.photoStoryDurationSeconds || 0,
-                    onProgress,
-                    onStatus,
-                    signal: abortController.signal,
-                  });
-                  mediaUrl = merged.videoUrl;
-                  thumbnailUrl = merged.thumbnailUrl;
-                  if (merged.durationSeconds && merged.durationSeconds > 0) {
-                    resolvedDurationSeconds = Math.min(
-                      MAX_VIDEO_DURATION_SECONDS,
-                      Math.max(1, Math.round(merged.durationSeconds))
-                    );
-                  }
-                }
-                jobRecord.uploadedVideoUrl = mediaUrl.slice(0, 1000);
-                jobRecord.uploadedThumbnailUrl = thumbnailUrl.slice(0, 1000);
-                jobRecord.durationSeconds = resolvedDurationSeconds;
-                jobRecord.videoBlob = null;
-                jobRecord.imageBlob = null;
-                jobRecord.audioBlob = null;
-                jobRecord.thumbnailBlob = null;
-              } else if (payload.preparedImage) {
+              if (payload.preparedImage) {
                 mediaType = 'image';
                 mediaUrl =
                   latest?.uploadedImageUrl ||
@@ -2205,7 +2156,7 @@ export default function App() {
   useBackHandler(drawerOpen, () => setDrawerOpen(false));
   useBackHandler(activeStoryAuthorUid !== null, () => setActiveStoryAuthorUid(null));
   useBackHandler(createStoryOpen, () => setCreateStoryOpen(false));
-  useBackHandler(detailTech !== null, () => setDetailTech(null));
+  useBackHandler(profileTarget !== null, () => setProfileTarget(null));
   useBackHandler(bookingTarget !== null, () => setBookingTarget(null));
   useBackHandler(chatTarget !== null, () => setChatTarget(null));
   useBackHandler(notificationsOpen, () => setNotificationsOpen(false));
@@ -2352,13 +2303,16 @@ export default function App() {
       (t) => t.id === requestedTechId || t.uid === requestedTechId
     );
     if (found) {
-      setDetailTech(found);
+      openUserProfile({ uid: found.uid, technician: found });
+      setRequestedTechId(null);
+    } else if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestedTechId)) {
+      openUserProfile({ uid: requestedTechId });
       setRequestedTechId(null);
     } else {
       setRequestedTechId(null);
       showToast('Profil technicien introuvable ou retiré.');
     }
-  }, [requestedTechId, techniciansLoading, remoteTechnicians, showToast]);
+  }, [requestedTechId, techniciansLoading, remoteTechnicians, openUserProfile, showToast]);
 
   useEffect(() => {
     if (!requestedVideoId) return;
@@ -3365,9 +3319,14 @@ export default function App() {
       }
 
       if (notification.type === 'follow') {
-        const followerTech = allTechnicians.find((t) => t.uid === notification.senderUid);
-        if (followerTech) {
-          setDetailTech(followerTech);
+        if (notification.senderUid) {
+          const followerTech = allTechnicians.find((t) => t.uid === notification.senderUid);
+          openUserProfile({
+            uid: notification.senderUid,
+            name: notification.senderName,
+            avatarUrl: notification.senderAvatarUrl,
+            technician: followerTech,
+          });
         } else {
           setAccountSubTab('community');
           setActiveTab('compte');
@@ -3390,7 +3349,7 @@ export default function App() {
       setAccountSubTab('requests');
       setActiveTab('compte');
     },
-    [allTechnicians, markNotificationRead, setActiveTab]
+    [allTechnicians, markNotificationRead, openUserProfile, setActiveTab]
   );
 
   // Auto-mark unread direct message notifications as read when opening that conversation
@@ -4313,17 +4272,29 @@ export default function App() {
                                   />
                                 </button>
                               ) : (
-                                <StoryAvatarVisual
-                                  name={tech.name}
-                                  avatarUrl={safeAvatar}
-                                  variant={tech.avatarVariant}
-                                  specialty={tech.specialty}
-                                  size="md"
-                                />
+                                <button
+                                  type="button"
+                                  onClick={() => openUserProfile({ uid: tech.uid, technician: tech })}
+                                  className="shrink-0 cursor-pointer hover:scale-105 transition-transform rounded-full"
+                                  aria-label={`Ouvrir le profil de ${tech.name}`}
+                                >
+                                  <StoryAvatarVisual
+                                    name={tech.name}
+                                    avatarUrl={safeAvatar}
+                                    variant={tech.avatarVariant}
+                                    specialty={tech.specialty}
+                                    size="md"
+                                  />
+                                </button>
                               )}
-                              <div className="min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => openUserProfile({ uid: tech.uid, technician: tech })}
+                                className="min-w-0 text-left cursor-pointer group"
+                                aria-label={`Voir tout le profil de ${tech.name}`}
+                              >
                                 <div className="flex items-center gap-1.5 flex-wrap">
-                                  <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                                  <h3 className="text-base font-bold text-slate-900 dark:text-white truncate group-hover:text-blue-600 dark:group-hover:text-blue-300 transition-colors">
                                     {tech.name}
                                   </h3>
                                   {tech.verified && (
@@ -4336,7 +4307,7 @@ export default function App() {
                                 <p className="text-xs font-medium text-blue-600 dark:text-[#60A5FA] truncate">
                                   {tech.specialty} · {tech.experienceYears} ans d&apos;exp.
                                 </p>
-                              </div>
+                              </button>
                             </div>
 
                             <div className="flex items-center gap-1.5 shrink-0">
@@ -4552,7 +4523,7 @@ export default function App() {
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => setDetailTech(tech)}
+                              onClick={() => openUserProfile({ uid: tech.uid, technician: tech })}
                               className={`px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
                                 isListDesktop ? 'min-h-[44px] md:min-h-[38px]' : 'min-h-[44px]'
                               }`}
@@ -4656,6 +4627,7 @@ export default function App() {
                 onNotify={showToast}
                 onOpenPhotos={(photos, initialIndex) => setLightboxState({ photos, initialIndex })}
                 onOpenChat={(target) => setChatTarget(target)}
+                onOpenProfile={openUserProfile}
                 onProductPublished={(productTitle, shopName) =>
                   triggerPostPublishScreen({
                     kind: 'product',
@@ -4727,7 +4699,8 @@ export default function App() {
                 onOpenStory={(authorUid) => setActiveStoryAuthorUid(authorUid)}
                 onOpenCreateStory={() => setCreateStoryOpen(true)}
                 allTechnicians={allTechnicians}
-                onViewTechnician={(tech) => setDetailTech(tech)}
+                onViewTechnician={(tech) => openUserProfile({ uid: tech.uid, technician: tech })}
+                onOpenProfile={openUserProfile}
                 onNavigateTab={(tab) => setActiveTab(tab)}
                 onOpenPhotos={(photos, initialIndex) => setLightboxState({ photos, initialIndex })}
                 createTriggerCount={feedCreateTrigger}
@@ -4771,6 +4744,7 @@ export default function App() {
                 onNotify={showToast}
                 onOpenPhotos={(photos, initialIndex) => setLightboxState({ photos, initialIndex })}
                 onOpenChat={(target) => setChatTarget(target)}
+                onOpenProfile={openUserProfile}
                 onCompanyPublished={(companyName) =>
                   triggerPostPublishScreen({
                     kind: 'company',
@@ -4821,7 +4795,8 @@ export default function App() {
                 onSubTabChange={setAccountSubTab}
                 onToggleFollow={handleToggleFollow}
                 onToggleFavorite={handleToggleFavorite}
-                onViewTechnician={(tech) => setDetailTech(tech)}
+                onViewTechnician={(tech) => openUserProfile({ uid: tech.uid, technician: tech })}
+                onOpenProfile={openUserProfile}
                 onBookTechnician={(tech) =>
                   setBookingTarget({
                     technicianUid: tech.uid,
@@ -4879,7 +4854,7 @@ export default function App() {
                 reviews={reviews}
                 onSignIn={handleAuth}
                 onGoHome={() => setActiveTab('accueil')}
-                onViewTechnician={(tech) => setDetailTech(tech)}
+                onViewTechnician={(tech) => openUserProfile({ uid: tech.uid, technician: tech })}
                 onOpenChat={(target) => setChatTarget(target)}
                 onNotify={showToast}
                 onPostDeleted={(postId) => {
@@ -5241,6 +5216,7 @@ export default function App() {
         onBookAuthor={(authorUid, authorName, category, city) =>
           setBookingTarget({ technicianUid: authorUid, technicianName: authorName, category, city })
         }
+        onOpenProfile={openUserProfile}
         onNotify={showToast}
         onStoryDeleted={(storyId) => {
           setRemoteStories((prev) => prev.filter((s) => s.id !== storyId));
@@ -5257,13 +5233,18 @@ export default function App() {
         onStartBackgroundPublish={startBackgroundStoryPublish}
       />
 
-      <TechnicianDetailModal
-        technician={detailTech}
+      <ProfileDetailModal
+        target={profileTarget}
+        allTechnicians={allTechnicians}
+        remoteVideos={remoteVideos}
+        remoteCompanies={remoteCompanies}
+        remoteShops={remoteShops}
+        remoteProducts={remoteProducts}
         reviews={reviews}
         currentUser={currentUser}
         userAccount={userAccount}
-        isFollowed={Boolean(detailTech && followedIds.has(detailTech.uid))}
-        isFavorite={Boolean(detailTech && favoriteTechIds.has(detailTech.uid))}
+        followedIds={followedIds}
+        favoriteTechIds={favoriteTechIds}
         onToggleFollow={handleToggleFollow}
         onToggleFavorite={handleToggleFavorite}
         onRequestAuth={handleAuth}
@@ -5278,7 +5259,22 @@ export default function App() {
         }
         onOpenPhotos={(photos, initialIndex) => setLightboxState({ photos, initialIndex })}
         onOpenChat={(target) => setChatTarget(target)}
-        onClose={() => setDetailTech(null)}
+        onOpenVideo={(video) => {
+          setProfileTarget(null);
+          setRequestedVideoId(video.id);
+          setActiveTab('videos');
+        }}
+        onOpenShop={(shop) => {
+          setProfileTarget(null);
+          setRequestedShopId(shop.id);
+          setActiveTab('boutique');
+        }}
+        onOpenCompany={(company) => {
+          setProfileTarget(null);
+          setRequestedCompanyId(company.id);
+          setActiveTab('entreprises');
+        }}
+        onClose={() => setProfileTarget(null)}
         onNotify={showToast}
       />
 
@@ -5304,6 +5300,7 @@ export default function App() {
         currentUser={currentUser}
         userAccount={userAccount}
         onRequestAuth={handleAuth}
+        onOpenProfile={openUserProfile}
         onClose={() => setChatTarget(null)}
         onNotify={showToast}
       />
@@ -5447,7 +5444,7 @@ export default function App() {
         hideTrigger={Boolean(
           activeStoryAuthorUid ||
             createStoryOpen ||
-            detailTech ||
+            profileTarget ||
             bookingTarget ||
             lightboxState ||
             chatTarget ||

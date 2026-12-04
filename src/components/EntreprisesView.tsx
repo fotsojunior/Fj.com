@@ -38,7 +38,7 @@ import {
   validateTextRange,
 } from '../lib/validation';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
-import type { ChatTarget, CompanyListing, UserAccount } from '../types';
+import type { ChatTarget, CompanyListing, ProfileViewTarget, UserAccount } from '../types';
 import { AdBanner } from './AdBanner';
 import type { LightboxPhoto } from './PhotoLightboxModal';
 import { SocialShareBar } from './SocialShareBar';
@@ -57,6 +57,7 @@ interface EntreprisesViewProps {
   onNotify: (msg: string) => void;
   onOpenPhotos: (photos: LightboxPhoto[], initialIndex: number) => void;
   onOpenChat: (target: ChatTarget) => void;
+  onOpenProfile?: (target: ProfileViewTarget) => void;
   onCompanyPublished?: (companyName: string) => void;
 }
 
@@ -73,6 +74,7 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
   onNotify,
   onOpenPhotos,
   onOpenChat,
+  onOpenProfile,
   onCompanyPublished,
 }) => {
   const [selectedCity, setSelectedCity] = useState('Toutes les villes');
@@ -500,9 +502,23 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
                       size="sm"
                     />
                   )}
-                  <span className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const uid = company.ownerUid || company.id;
+                      onOpenProfile?.({
+                        uid,
+                        name: company.ownerName || company.name,
+                        avatarUrl: company.ownerAvatarUrl,
+                        whatsappPhone: company.whatsappPhone,
+                        city: company.city,
+                        specialty: company.sector,
+                      });
+                    }}
+                    className="text-xs text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-300 hover:underline truncate cursor-pointer text-left"
+                  >
                     Publié par {company.ownerName || company.name}
-                  </span>
+                  </button>
                 </div>
 
                 {/* Large Company Portfolio Photos (clickable fullscreen) */}
@@ -1111,6 +1127,26 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
                     <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                     {detailCompany.city} · {detailCompany.neighborhood}
                   </p>
+                  {(detailCompany.ownerUid || detailCompany.ownerName) && onOpenProfile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = detailCompany;
+                        setDetailCompany(null);
+                        onOpenProfile({
+                          uid: target.ownerUid || target.id,
+                          name: target.ownerName || target.name,
+                          avatarUrl: target.ownerAvatarUrl,
+                          whatsappPhone: target.whatsappPhone,
+                          city: target.city,
+                          specialty: target.sector,
+                        });
+                      }}
+                      className="text-xs font-semibold text-blue-600 dark:text-blue-300 hover:underline mt-1 cursor-pointer text-left"
+                    >
+                      Responsable : {detailCompany.ownerName || detailCompany.name} (voir le profil →)
+                    </button>
+                  )}
                 </div>
               </div>
               <button

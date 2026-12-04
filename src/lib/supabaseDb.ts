@@ -450,6 +450,36 @@ function mapVideoCommentRow(row: Record<string, unknown>): VideoComment {
 
 // --- Profiles / User Account ---
 
+export interface PublicProfileInfo {
+  uid: string;
+  displayName: string;
+  avatarUrl?: string;
+  city: string;
+  accountType: 'client' | 'technician';
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function fetchPublicSupabaseProfile(uid: string): Promise<PublicProfileInfo | null> {
+  const cleanUid = uid.trim();
+  if (!cleanUid || !UUID_REGEX.test(cleanUid)) return null;
+  const { data, error } = await supabase
+    .from('public_profiles')
+    .select('id, full_name, avatar_url, city, account_type')
+    .eq('id', cleanUid)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  const row = data as Record<string, unknown>;
+  return {
+    uid: String(row.id || cleanUid),
+    displayName: String(row.full_name || 'Membre FJ').trim() || 'Membre FJ',
+    avatarUrl: typeof row.avatar_url === 'string' && row.avatar_url ? row.avatar_url : undefined,
+    city: String(row.city || 'Cameroun').trim() || 'Cameroun',
+    accountType: row.account_type === 'technician' ? 'technician' : 'client',
+  };
+}
+
 export async function fetchMySupabaseProfile(uid: string): Promise<UserAccount | null> {
   const { data, error } = await supabase
     .from('profiles')

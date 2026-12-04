@@ -25,7 +25,7 @@ import { sendSupabaseFjMessage } from '../lib/supabaseDb';
 import { sanitizeMediaUrl } from '../lib/url';
 import { checkFormAntiSpam, HoneypotField } from '../lib/validation';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
-import type { StoryItem, UserAccount } from '../types';
+import type { ProfileViewTarget, StoryItem, UserAccount } from '../types';
 import { OptimizedVideo } from './OptimizedVideo';
 import { StoryAvatarVisual } from './StoryAvatarVisual';
 
@@ -48,6 +48,7 @@ interface StoryViewerModalProps {
   onToggleFollow: (techId: string, techName: string) => Promise<void>;
   onRequestAuth: () => void;
   onBookAuthor: (authorUid: string, authorName: string, category: string, city: string) => void;
+  onOpenProfile?: (target: ProfileViewTarget) => void;
   onNotify: (msg: string) => void;
   onStoryDeleted?: (storyId: string) => void;
   onClose: () => void;
@@ -80,6 +81,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   onToggleFollow,
   onRequestAuth,
   onBookAuthor,
+  onOpenProfile,
   onNotify,
   onStoryDeleted,
   onClose,
@@ -456,7 +458,23 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
           {/* Author Row + Controls */}
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (!onOpenProfile) return;
+                onClose();
+                onOpenProfile({
+                  uid: activeStory.authorUid,
+                  name: activeStory.authorName,
+                  avatarUrl: activeStory.authorAvatarUrl,
+                  whatsappPhone: activeGroup.whatsappPhone,
+                  city: activeStory.city,
+                  specialty: activeStory.category,
+                });
+              }}
+              className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+              aria-label={`Voir le profil de ${activeStory.authorName}`}
+            >
               <StoryAvatarVisual
                 name={activeStory.authorName}
                 avatarUrl={activeStory.authorAvatarUrl}
@@ -465,7 +483,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
               />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <p className="text-sm font-bold text-white truncate">
+                  <p className="text-sm font-bold text-white group-hover:underline truncate">
                     {activeStory.authorName}
                   </p>
                   <span className="text-[11px] text-slate-300 shrink-0">
@@ -476,7 +494,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                   {activeStory.city} · {activeStory.category}
                 </p>
               </div>
-            </div>
+            </button>
 
             <div className="flex items-center gap-1.5 shrink-0">
               <button

@@ -62,6 +62,7 @@ import type {
   FavoriteItem,
   FjMessage,
   FollowItem,
+  ProfileViewTarget,
   ServiceRequest,
   ServiceRequestStatus,
   TechnicianProfile,
@@ -93,6 +94,7 @@ interface AccountViewProps {
   onToggleFollow: (techId: string, techName: string, targetAvatarUrl?: string) => Promise<void>;
   onToggleFavorite: (tech: TechnicianProfile) => Promise<void>;
   onViewTechnician: (tech: TechnicianProfile) => void;
+  onOpenProfile?: (target: ProfileViewTarget) => void;
   onBookTechnician: (tech: TechnicianProfile) => void;
   onOpenVideosTab: () => void;
   onOpenCreateStory: () => void;
@@ -193,6 +195,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
   onToggleFollow,
   onToggleFavorite,
   onViewTechnician,
+  onOpenProfile,
   onBookTechnician,
   onOpenVideosTab,
   onOpenCreateStory,
@@ -1231,14 +1234,27 @@ export const AccountView: React.FC<AccountViewProps> = ({
                       key={f.id}
                       className="bg-white border border-slate-200 dark:bg-[#122449] dark:border-white/10 rounded-2xl p-3.5 flex items-center justify-between gap-3 shadow-sm dark:shadow-none"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenProfile?.({
+                            uid: f.targetTechId,
+                            name: f.targetName,
+                            avatarUrl: f.targetAvatarUrl,
+                          })
+                        }
+                        className="flex items-center gap-3 min-w-0 text-left cursor-pointer group"
+                        aria-label={`Voir le profil de ${f.targetName}`}
+                      >
                         <StoryAvatarVisual
                           name={f.targetName}
                           avatarUrl={f.targetAvatarUrl}
                           size="sm"
                         />
-                        <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{f.targetName}</p>
-                      </div>
+                        <p className="text-sm font-bold text-slate-900 dark:text-white group-hover:underline truncate">
+                          {f.targetName}
+                        </p>
+                      </button>
                       <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
@@ -1285,14 +1301,27 @@ export const AccountView: React.FC<AccountViewProps> = ({
                         key={f.id}
                         className="bg-white border border-slate-200 dark:bg-[#122449] dark:border-white/10 rounded-2xl p-3.5 flex items-center justify-between gap-3 shadow-sm dark:shadow-none"
                       >
-                        <div className="flex items-center gap-3 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenProfile?.({
+                              uid: f.followerUid,
+                              name: subscriberName,
+                              avatarUrl: f.followerAvatarUrl,
+                            })
+                          }
+                          className="flex items-center gap-3 min-w-0 text-left cursor-pointer group"
+                          aria-label={`Voir le profil de ${subscriberName}`}
+                        >
                           <StoryAvatarVisual
                             name={subscriberName}
                             avatarUrl={f.followerAvatarUrl}
                             size="sm"
                           />
-                          <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{subscriberName}</p>
-                        </div>
+                          <p className="text-sm font-bold text-slate-900 dark:text-white group-hover:underline truncate">
+                            {subscriberName}
+                          </p>
+                        </button>
                         <button
                           type="button"
                           onClick={() =>
@@ -1337,7 +1366,20 @@ export const AccountView: React.FC<AccountViewProps> = ({
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div>
-                        <p className="text-sm font-bold text-slate-900 dark:text-white">{req.technicianName}</p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenProfile?.({
+                              uid: req.technicianUid,
+                              name: req.technicianName,
+                              city: req.city,
+                              specialty: req.category,
+                            })
+                          }
+                          className="text-sm font-bold text-slate-900 dark:text-white hover:underline cursor-pointer text-left"
+                        >
+                          {req.technicianName}
+                        </button>
                         <p className="text-xs text-blue-600 dark:text-blue-300">
                           {req.category} · {req.city} ({req.neighborhood})
                         </p>
@@ -1412,7 +1454,20 @@ export const AccountView: React.FC<AccountViewProps> = ({
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div>
-                        <p className="text-sm font-bold text-slate-900 dark:text-white">{req.clientName}</p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenProfile?.({
+                              uid: req.clientUid,
+                              name: req.clientName,
+                              whatsappPhone: req.clientPhone,
+                              city: req.city,
+                            })
+                          }
+                          className="text-sm font-bold text-slate-900 dark:text-white hover:underline cursor-pointer text-left"
+                        >
+                          {req.clientName}
+                        </button>
                         <p className="text-xs text-blue-600 dark:text-blue-300 flex items-center gap-1.5 mt-0.5">
                           <Phone className="w-3 h-3" />
                           {req.clientPhone}
