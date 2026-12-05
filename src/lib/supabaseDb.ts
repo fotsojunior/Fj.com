@@ -1115,16 +1115,27 @@ function mapStatutInteractionRow(row: Record<string, unknown>): StoryInteraction
 }
 
 export async function fetchSupabaseStatutInteractions(
-  statutId: string
+  statutId: string,
+  viewerUid?: string,
+  isAuthor = false
 ): Promise<StoryInteraction[]> {
-  if (!statutId) return [];
-  const localList = readLocalStatutInteractions(statutId);
-  const { data, error } = await supabase
+  if (!statutId || !viewerUid) return [];
+  const localList = readLocalStatutInteractions(statutId).filter((item) =>
+    isAuthor ? true : item.viewerUid === viewerUid
+  );
+
+  let req = supabase
     .from('statut_interactions')
     .select('*')
-    .eq('statut_id', statutId)
+    .eq('statut_id', statutId);
+
+  if (!isAuthor) {
+    req = req.eq('viewer_uid', viewerUid);
+  }
+
+  const { data, error } = await req
     .order('viewed_at', { ascending: false })
-    .limit(200);
+    .limit(isAuthor ? 200 : 1);
 
   if (error || !Array.isArray(data)) {
     if (error && !isMissingTableError(error)) {
@@ -1139,6 +1150,7 @@ export async function fetchSupabaseStatutInteractions(
   }
   for (const row of data as Record<string, unknown>[]) {
     const mapped = mapStatutInteractionRow(row);
+    if (!isAuthor && mapped.viewerUid !== viewerUid) continue;
     merged.set(mapped.viewerUid, mapped);
   }
 

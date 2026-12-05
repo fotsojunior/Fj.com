@@ -192,8 +192,16 @@ create index if not exists idx_statut_interactions_statut on public.statut_inter
 alter table public.statut_interactions enable row level security;
 
 drop policy if exists "statut_interactions_select_all" on public.statut_interactions;
-create policy "statut_interactions_select_all" on public.statut_interactions
-  for select using (true);
+drop policy if exists "statut_interactions_select_author_or_own" on public.statut_interactions;
+create policy "statut_interactions_select_author_or_own" on public.statut_interactions
+  for select using (
+    auth.uid()::text = viewer_uid
+    or exists (
+      select 1 from public.statuts s
+      where s.id::text = statut_id
+        and s.user_id = auth.uid()::text
+    )
+  );
 
 drop policy if exists "statut_interactions_insert_own" on public.statut_interactions;
 create policy "statut_interactions_insert_own" on public.statut_interactions

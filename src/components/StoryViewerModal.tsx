@@ -151,12 +151,18 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   useEffect(() => {
     if (!initialAuthorUid || !activeStory) return;
     const storyId = activeStory.id;
+    const isStoryAuthor = Boolean(currentUser && currentUser.uid === activeStory.authorUid);
     let cancelled = false;
     setIsViewersOpen(false);
     setViewersFilter('all');
+    setInteractions([]);
+
+    if (!currentUser) {
+      return;
+    }
 
     const loadInteractions = async () => {
-      const list = await fetchSupabaseStatutInteractions(storyId);
+      const list = await fetchSupabaseStatutInteractions(storyId, currentUser.uid, isStoryAuthor);
       if (!cancelled) {
         setInteractions(list);
       }
@@ -171,6 +177,13 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       }
     };
     window.addEventListener(SUPABASE_SYNC_EVENT, handleSync);
+
+    if (!isStoryAuthor) {
+      return () => {
+        cancelled = true;
+        window.removeEventListener(SUPABASE_SYNC_EVENT, handleSync);
+      };
+    }
 
     const channel = supabase
       .channel(`story_interactions_${storyId}`)
@@ -193,7 +206,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       window.removeEventListener(SUPABASE_SYNC_EVENT, handleSync);
       void supabase.removeChannel(channel);
     };
-  }, [initialAuthorUid, activeStory?.id]);
+  }, [initialAuthorUid, activeStory?.id, activeStory?.authorUid, currentUser?.uid]);
 
   useEffect(() => {
     if (!initialAuthorUid || !activeStory || !currentUser) return;
@@ -879,41 +892,43 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
               </div>
             )}
 
-          {/* Story Views & Reactions Summary Bar */}
-          <div className="flex items-center justify-between gap-2 px-1">
-            <button
-              type="button"
-              onClick={() => setIsViewersOpen(true)}
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white cursor-pointer transition-colors"
-            >
-              <Eye className="w-3.5 h-3.5 text-blue-300 shrink-0" />
-              <span className="tabular-nums">
-                {viewCount} vue{viewCount > 1 ? 's' : ''}
-              </span>
-              {reactionsList.length > 0 && (
-                <>
-                  <span className="text-white/40">·</span>
-                  <span className="inline-flex items-center gap-0.5">
-                    {uniqueReactionEmojis.map((em) => (
-                      <span key={em} className="text-xs leading-none">
-                        {em}
-                      </span>
-                    ))}
-                  </span>
-                  <span className="text-blue-200 tabular-nums">
-                    {reactionsList.length} réaction{reactionsList.length > 1 ? 's' : ''}
-                  </span>
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsViewersOpen(true)}
-              className="text-[11px] font-semibold text-blue-200 hover:text-white underline cursor-pointer"
-            >
-              Voir qui a vu
-            </button>
-          </div>
+          {/* Story Views & Reactions Summary Bar (author only) */}
+          {isAuthor && (
+            <div className="flex items-center justify-between gap-2 px-1">
+              <button
+                type="button"
+                onClick={() => setIsViewersOpen(true)}
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white cursor-pointer transition-colors"
+              >
+                <Eye className="w-3.5 h-3.5 text-blue-300 shrink-0" />
+                <span className="tabular-nums">
+                  {viewCount} vue{viewCount > 1 ? 's' : ''}
+                </span>
+                {reactionsList.length > 0 && (
+                  <>
+                    <span className="text-white/40">·</span>
+                    <span className="inline-flex items-center gap-0.5">
+                      {uniqueReactionEmojis.map((em) => (
+                        <span key={em} className="text-xs leading-none">
+                          {em}
+                        </span>
+                      ))}
+                    </span>
+                    <span className="text-blue-200 tabular-nums">
+                      {reactionsList.length} réaction{reactionsList.length > 1 ? 's' : ''}
+                    </span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsViewersOpen(true)}
+                className="text-[11px] font-semibold text-blue-200 hover:text-white underline cursor-pointer"
+              >
+                Voir qui a vu
+              </button>
+            </div>
+          )}
 
           {/* Quick Follow / Contact / WhatsApp + Reply (hidden on user's own story) */}
           {isAuthor ? (
@@ -1027,8 +1042,8 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
           )}
         </div>
 
-        {/* Viewers & Reactions Drawer Sheet */}
-        {isViewersOpen && (
+        {/* Viewers & Reactions Drawer Sheet (author only) */}
+        {isAuthor && isViewersOpen && (
           <div
             className="absolute inset-0 z-40 bg-black/70 backdrop-blur-sm flex flex-col justify-end"
             onClick={() => setIsViewersOpen(false)}
