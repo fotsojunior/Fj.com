@@ -83,6 +83,7 @@ export interface SupabaseStatutRow {
   city?: string | null;
   category?: string | null;
   accent_color?: string | null;
+  whatsapp_phone?: string | null;
   created_at?: string | null;
   expires_at?: string | null;
   profiles?: SupabaseProfileRow | SupabaseProfileRow[] | null;
@@ -799,6 +800,7 @@ function encodeTextStatutEnvelope(payload: {
   city: string;
   category: string;
   accentColor: string;
+  whatsappPhone?: string;
 }): string {
   const build = (captionSlice: string) =>
     `${FJ_TEXT_STATUT_PREFIX}${encodeURIComponent(
@@ -808,6 +810,7 @@ function encodeTextStatutEnvelope(payload: {
         ci: payload.city.slice(0, 40),
         ca: payload.category.slice(0, 40),
         ac: payload.accentColor,
+        wp: (payload.whatsappPhone || '').slice(0, 30),
       })
     )}`;
 
@@ -826,6 +829,7 @@ function decodeTextStatutEnvelope(rawMediaUrl: string): {
   city?: string;
   category?: string;
   accentColor?: string;
+  whatsappPhone?: string;
 } | null {
   if (!rawMediaUrl.startsWith(FJ_TEXT_STATUT_PREFIX)) return null;
   try {
@@ -838,6 +842,7 @@ function decodeTextStatutEnvelope(rawMediaUrl: string): {
       city: typeof parsed.ci === 'string' ? parsed.ci : '',
       category: typeof parsed.ca === 'string' ? parsed.ca : '',
       accentColor: typeof parsed.ac === 'string' ? parsed.ac : '',
+      whatsappPhone: typeof parsed.wp === 'string' ? parsed.wp : '',
     };
   } catch {
     return null;
@@ -871,6 +876,7 @@ function mapStatutRowToStoryItem(
   const city = String(row.city || textEnvelope?.city || '').trim() || 'Cameroun';
   const category = String(row.category || textEnvelope?.category || '').trim() || 'Statut 24 h';
   const accentColor = isSafeHexColor(row.accent_color || textEnvelope?.accentColor);
+  const whatsappPhone = String(row.whatsapp_phone || textEnvelope?.whatsappPhone || '').trim();
   const resolvedTitle =
     customTitle || (caption ? caption.slice(0, 60) : `Statut de ${authorName}`);
 
@@ -879,6 +885,7 @@ function mapStatutRowToStoryItem(
     authorUid: String(row.user_id || ''),
     authorName,
     authorAvatarUrl,
+    whatsappPhone,
     city,
     category,
     title: resolvedTitle,
@@ -994,6 +1001,7 @@ export async function createSupabaseStatut(params: {
   city?: string;
   category?: string;
   accentColor?: string;
+  whatsappPhone?: string;
 }): Promise<StoryItem | null> {
   const expiresAtIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
   const cleanCaption = String(params.caption || '').trim().slice(0, 1000);
@@ -1001,6 +1009,7 @@ export async function createSupabaseStatut(params: {
   const cleanCity = String(params.city || '').trim().slice(0, 80) || 'Cameroun';
   const cleanCategory = String(params.category || '').trim().slice(0, 80) || 'Statut 24 h';
   const cleanAccent = isSafeHexColor(params.accentColor);
+  const cleanWhatsappPhone = String(params.whatsappPhone || '').trim().slice(0, 30);
   const safeMediaUrl = params.mediaType === 'text' ? '' : sanitizeMediaUrl(params.mediaUrl).slice(0, 1000);
 
   let res = await supabase
@@ -1014,10 +1023,30 @@ export async function createSupabaseStatut(params: {
       city: cleanCity,
       category: cleanCategory,
       accent_color: cleanAccent,
+      whatsapp_phone: cleanWhatsappPhone,
       expires_at: expiresAtIso,
     })
     .select('*')
     .single();
+
+  if (res.error) {
+    // Fallback without whatsapp_phone column if SQL migration hasn't been applied yet
+    res = await supabase
+      .from('statuts')
+      .insert({
+        user_id: params.userId,
+        media_url: safeMediaUrl,
+        media_type: params.mediaType,
+        caption: cleanCaption,
+        title: cleanTitle,
+        city: cleanCity,
+        category: cleanCategory,
+        accent_color: cleanAccent,
+        expires_at: expiresAtIso,
+      })
+      .select('*')
+      .single();
+  }
 
   if (res.error) {
     // Fallback if extended text/metadata columns have not yet been applied to the database schema
@@ -1029,6 +1058,7 @@ export async function createSupabaseStatut(params: {
             city: cleanCity,
             category: cleanCategory,
             accentColor: cleanAccent,
+            whatsappPhone: cleanWhatsappPhone,
           })
         : safeMediaUrl;
 
@@ -1062,7 +1092,11 @@ export async function createSupabaseStatut(params: {
 
   const row = res.data as SupabaseStatutRow;
   const profileMap = await fetchProfilesMapByIds([row.user_id]);
-  return mapStatutRowToStoryItem(row, profileMap);
+  const mapped = mapStatutRowToStoryItem(row, profileMap);
+  if (!mapped.whatsappPhone && cleanWhatsappPhone) {
+    mapped.whatsappPhone = cleanWhatsappPhone;
+  }
+  return mapped;
 }
 
 export async function deleteSupabaseStatut(statutId: string): Promise<void> {

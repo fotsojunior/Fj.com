@@ -1802,6 +1802,7 @@ export default function App() {
             ? rawCaption.slice(0, 60)
             : `Statut ${safeCategory}`;
       const safeAccentColor = (payload.accentColor || '#2563EB').trim().slice(0, 20) || '#2563EB';
+      const safeWhatsappPhone = (payload.whatsappPhone || '').trim().slice(0, VALIDATION_LIMITS.PHONE_MAX);
 
       const durationSeconds = payload.preparedVideo
         ? Math.min(MAX_VIDEO_DURATION_SECONDS, Math.max(1, Math.round(payload.preparedVideo.durationSeconds)))
@@ -1890,6 +1891,7 @@ export default function App() {
               authorUid: payload.authorUid,
               authorName: safeAuthorName,
               authorAvatarUrl: safeAuthorAvatarUrl,
+              whatsappPhone: safeWhatsappPhone,
               city: safeCity,
               category: safeCategory,
               title: safeTitle,
@@ -2050,6 +2052,7 @@ export default function App() {
                 city: safeCity,
                 category: safeCategory,
                 accentColor: safeAccentColor,
+                whatsappPhone: safeWhatsappPhone,
               });
               if (createdStatut) {
                 seenStatutIdsRef.current.add(createdStatut.id);
@@ -2938,26 +2941,36 @@ export default function App() {
       const existing = byAuthor.get(authorKey);
       if (existing) {
         existing.stories.push(story);
+        if (story.whatsappPhone && !existing.whatsappPhone) {
+          existing.whatsappPhone = story.whatsappPhone;
+        }
       } else {
         const matchedTech = techMap.get(authorKey);
         byAuthor.set(authorKey, {
           authorUid: authorKey,
           authorName: story.authorName,
           authorAvatarUrl: story.authorAvatarUrl || matchedTech?.avatarUrl,
-          whatsappPhone: matchedTech?.whatsappPhone,
+          whatsappPhone: story.whatsappPhone || matchedTech?.whatsappPhone,
           stories: [story],
         });
       }
     }
 
-    const groups = Array.from(byAuthor.values()).map((g) => ({
-      ...g,
-      stories: [...g.stories].sort(
+    const groups = Array.from(byAuthor.values()).map((g) => {
+      const sortedStories = [...g.stories].sort(
         (a, b) =>
           (getStoryCreatedMillis(a.createdAt) ?? 0) -
           (getStoryCreatedMillis(b.createdAt) ?? 0)
-      ),
-    }));
+      );
+      const latestStoryPhone = [...sortedStories]
+        .reverse()
+        .find((s) => Boolean(s.whatsappPhone))?.whatsappPhone;
+      return {
+        ...g,
+        whatsappPhone: latestStoryPhone || g.whatsappPhone,
+        stories: sortedStories,
+      };
+    });
 
     groups.sort((a, b) => {
       const aIsMine = Boolean(myUidLower && a.authorUid.trim().toLowerCase() === myUidLower);

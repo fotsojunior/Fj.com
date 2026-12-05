@@ -28,6 +28,7 @@ export interface BackgroundStoryPublishPayload {
   caption: string;
   city: string;
   category: string;
+  whatsappPhone: string;
   accentColor: string;
   authorUid: string;
   authorName: string;

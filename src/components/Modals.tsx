@@ -16,6 +16,7 @@ import {
   MessageCircle,
   MessageSquare,
   MessageSquarePlus,
+  Phone,
   Send,
   ShieldCheck,
   Star,
@@ -90,6 +91,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
   const [caption, setCaption] = useState('');
   const [city, setCity] = useState(userAccount?.city || 'Bertoua');
   const [category, setCategory] = useState<string>('Électricité');
+  const [whatsappPhone, setWhatsappPhone] = useState(userAccount?.phone || '');
   const [accentColor, setAccentColor] = useState('#2563EB');
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
@@ -112,6 +114,12 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
       setCity(userAccount.city);
     }
   }, [userAccount?.city]);
+
+  useEffect(() => {
+    if (userAccount?.phone) {
+      setWhatsappPhone((prev) => prev || userAccount.phone || '');
+    }
+  }, [userAccount?.phone, isOpen]);
 
   useEffect(() => {
     return () => {
@@ -300,6 +308,13 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
     }
     const cleanCaption = rawCaption.slice(0, VALIDATION_LIMITS.STORY_CAPTION_MAX);
 
+    const phoneErr = validateCameroonPhone(whatsappPhone, true);
+    if (phoneErr) {
+      setErrorMsg(phoneErr);
+      return;
+    }
+    const cleanWhatsappPhone = whatsappPhone.trim().slice(0, VALIDATION_LIMITS.PHONE_MAX);
+
     const rawAuthorName = displayName.slice(0, 80);
     const authorName = rawAuthorName.length >= 2 ? rawAuthorName : 'Membre FJ';
     const authorAvatarUrl = avatarUrl.slice(0, 1000);
@@ -342,6 +357,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
       caption: cleanCaption,
       city: safeCity,
       category: safeCategory,
+      whatsappPhone: cleanWhatsappPhone,
       accentColor,
       authorUid: currentUser.uid,
       authorName,
@@ -672,6 +688,31 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                   </div>
                 </div>
               )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="story-whatsapp-phone"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1"
+              >
+                Numéro WhatsApp <span className="text-rose-500">*</span>
+              </label>
+              <div className="relative">
+                <Phone className="w-4 h-4 text-emerald-600 dark:text-emerald-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="story-whatsapp-phone"
+                  type="tel"
+                  value={whatsappPhone}
+                  onChange={(e) => setWhatsappPhone(e.target.value)}
+                  maxLength={VALIDATION_LIMITS.PHONE_MAX}
+                  placeholder="+237 6XX XX XX XX"
+                  className="w-full bg-slate-50 border border-slate-300 text-slate-900 placeholder:text-slate-400 dark:bg-[#152B56] dark:border-white/15 dark:text-white rounded-xl pl-10 pr-3.5 py-2.5 text-sm focus:outline-none focus:border-blue-500 dark:focus:border-blue-400"
+                  required
+                />
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-300 mt-1">
+                Obligatoire : pour recevoir des messages directement sur votre WhatsApp.
+              </p>
             </div>
 
             <button

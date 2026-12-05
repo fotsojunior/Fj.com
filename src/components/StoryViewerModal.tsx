@@ -411,8 +411,9 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const activeMediaCount = activeGroup?.stories.length || 0;
   const waHref = useMemo(() => {
     if (!activeGroup || !activeStory) return 'https://wa.me/';
+    const targetPhone = activeStory.whatsappPhone || activeGroup.whatsappPhone;
     return buildWhatsAppUrl(
-      activeGroup.whatsappPhone,
+      targetPhone,
       `Bonjour ${activeGroup.authorName}, je réagis à votre statut « ${activeStory.title} » sur FJ Cameroun.`
     );
   }, [activeGroup, activeStory]);

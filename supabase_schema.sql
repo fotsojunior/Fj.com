@@ -139,6 +139,7 @@ create table if not exists public.statuts (
   city text not null default 'Cameroun',
   category text not null default 'Statut 24 h',
   accent_color text not null default '#2563EB',
+  whatsapp_phone text not null default '',
   created_at timestamptz not null default now(),
   expires_at timestamptz not null default (now() + interval '24 hours')
 );
@@ -148,6 +149,7 @@ alter table public.statuts add column if not exists title text not null default 
 alter table public.statuts add column if not exists city text not null default 'Cameroun';
 alter table public.statuts add column if not exists category text not null default 'Statut 24 h';
 alter table public.statuts add column if not exists accent_color text not null default '#2563EB';
+alter table public.statuts add column if not exists whatsapp_phone text not null default '';
 
 create index if not exists idx_statuts_expires_at on public.statuts (expires_at desc, created_at desc);
 
@@ -167,6 +169,7 @@ create policy "statuts_insert_own" on public.statuts
     and char_length(coalesce(city, '')) <= 80
     and char_length(coalesce(category, '')) <= 80
     and char_length(coalesce(accent_color, '')) <= 20
+    and char_length(coalesce(whatsapp_phone, '')) <= 30
   );
 
 drop policy if exists "statuts_delete_own_or_admin" on public.statuts;

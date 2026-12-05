@@ -56,6 +56,7 @@ export interface StoryItem {
   authorUid: string;
   authorName: string;
   authorAvatarUrl?: string;
+  whatsappPhone?: string;
   city: string;
   category: string;
   title: string;
