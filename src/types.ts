@@ -69,6 +69,17 @@ export interface StoryItem {
   createdAt?: unknown;
 }
 
+export interface StoryInteraction {
+  id: string;
+  statutId: string;
+  viewerUid: string;
+  viewerName: string;
+  viewerAvatarUrl?: string;
+  reaction?: string;
+  viewedAt?: unknown;
+  reactedAt?: unknown;
+}
+
 export type ServiceRequestStatus = 'pending' | 'accepted' | 'in_progress' | 'completed' | 'cancelled';
 
 export interface ServiceRequest {

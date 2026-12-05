@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppUser as User } from '../lib/supabase';
 import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Eye,
   MessageCircle,
   Pause,
   Play,
@@ -20,13 +20,19 @@ import { fastDownloadMedia } from '../lib/mediaCompression';
 import { isValidFirestoreId } from '../lib/notifications';
 import { dispatchBackgroundPushNotification } from '../lib/pushNotifications';
 import { formatStoryRemainingTime, getStoryCreatedMillis } from '../lib/storyUtils';
-import { deleteSupabaseStatut } from '../lib/supabase';
-import { sendSupabaseFjMessage } from '../lib/supabaseDb';
+import { deleteSupabaseStatut, supabase, type AppUser as User } from '../lib/supabase';
+import {
+  SUPABASE_SYNC_EVENT,
+  fetchSupabaseStatutInteractions,
+  recordSupabaseStatutReaction,
+  recordSupabaseStatutView,
+  sendSupabaseFjMessage,
+} from '../lib/supabaseDb';
 import { sanitizeMediaUrl } from '../lib/url';
 import { checkFormAntiSpam, HoneypotField } from '../lib/validation';
 import { warmMediaImage, warmUpcomingVideos, type VideoWarmItem } from '../lib/videoPreloader';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
-import type { ProfileViewTarget, StoryItem, UserAccount } from '../types';
+import type { ProfileViewTarget, StoryInteraction, StoryItem, UserAccount } from '../types';
 import { OptimizedVideo } from './OptimizedVideo';
 import { StoryAvatarVisual } from './StoryAvatarVisual';
 
@@ -101,12 +107,16 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const [downloadPct, setDownloadPct] = useState<number | null>(null);
   const [readyStoryIds, setReadyStoryIds] = useState<Set<string>>(() => new Set());
   const [storyPreloadReadyTick, setStoryPreloadReadyTick] = useState(0);
+  const [interactions, setInteractions] = useState<StoryInteraction[]>([]);
+  const [isViewersOpen, setIsViewersOpen] = useState(false);
+  const [viewersFilter, setViewersFilter] = useState<'all' | 'reactions'>('all');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pointerDownTimeRef = useRef<number>(0);
   const touchStartXRef = useRef<number | null>(null);
   const elapsedMsRef = useRef<number>(0);
   const lastFrameTimeRef = useRef<number>(0);
+  const recordedViewsRef = useRef<Set<string>>(new Set());
 
   // Open on the selected author's first unseen story (WhatsApp / Facebook behavior)
   useEffect(() => {
@@ -123,18 +133,110 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     setIsManualPaused(false);
     setMuted(false);
     setReplyText('');
+    setIsViewersOpen(false);
+    setViewersFilter('all');
   }, [initialAuthorUid]); // intentionally keyed on open trigger only
 
   const activeGroup = groups[groupIdx] || null;
   const activeStory = activeGroup?.stories[storyIdx] || null;
-  const isPaused = isHoldPaused || isManualPaused || isInputFocused || deleting || sendingReply;
+  const isPaused =
+    isHoldPaused || isManualPaused || isInputFocused || isViewersOpen || deleting || sendingReply;
 
-  // Mark story seen immediately when shown
+  // Mark story seen immediately when shown + record persistent view count
   useEffect(() => {
-    if (activeStory) {
-      onMarkSeen(activeStory.id);
-    }
+    if (!activeStory) return;
+    onMarkSeen(activeStory.id);
   }, [activeStory?.id, onMarkSeen]);
+
+  useEffect(() => {
+    if (!initialAuthorUid || !activeStory) return;
+    const storyId = activeStory.id;
+    let cancelled = false;
+    setIsViewersOpen(false);
+    setViewersFilter('all');
+
+    const loadInteractions = async () => {
+      const list = await fetchSupabaseStatutInteractions(storyId);
+      if (!cancelled) {
+        setInteractions(list);
+      }
+    };
+
+    void loadInteractions();
+
+    const handleSync = (event: Event) => {
+      const custom = event as CustomEvent<{ scope?: string }>;
+      if (custom.detail?.scope === 'statut_interactions') {
+        void loadInteractions();
+      }
+    };
+    window.addEventListener(SUPABASE_SYNC_EVENT, handleSync);
+
+    const channel = supabase
+      .channel(`story_interactions_${storyId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'statut_interactions',
+          filter: `statut_id=eq.${storyId}`,
+        },
+        () => {
+          void loadInteractions();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener(SUPABASE_SYNC_EVENT, handleSync);
+      void supabase.removeChannel(channel);
+    };
+  }, [initialAuthorUid, activeStory?.id]);
+
+  useEffect(() => {
+    if (!initialAuthorUid || !activeStory || !currentUser) return;
+    if (currentUser.uid === activeStory.authorUid) return;
+    const key = `${activeStory.id}_${currentUser.uid}`;
+    if (recordedViewsRef.current.has(key)) return;
+    recordedViewsRef.current.add(key);
+
+    const viewerName = (userAccount?.displayName || currentUser.displayName || 'Membre FJ')
+      .trim()
+      .slice(0, 80);
+    const viewerAvatarUrl = (userAccount?.avatarUrl || currentUser.photoURL || '').slice(0, 1000);
+    const nowIso = new Date().toISOString();
+
+    setInteractions((prev) => {
+      if (prev.some((item) => item.viewerUid === currentUser.uid)) return prev;
+      return [
+        {
+          id: key,
+          statutId: activeStory.id,
+          viewerUid: currentUser.uid,
+          viewerName,
+          viewerAvatarUrl,
+          viewedAt: nowIso,
+        },
+        ...prev,
+      ];
+    });
+
+    void recordSupabaseStatutView({
+      statutId: activeStory.id,
+      viewerUid: currentUser.uid,
+      viewerName,
+      viewerAvatarUrl,
+    });
+  }, [
+    initialAuthorUid,
+    activeStory?.id,
+    activeStory?.authorUid,
+    currentUser,
+    userAccount?.displayName,
+    userAccount?.avatarUrl,
+  ]);
 
   const markStoryReady = useCallback((storyId: string) => {
     setReadyStoryIds((prev) => {
@@ -398,6 +500,55 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       setSendingReply(false);
     }
   };
+
+  const handleQuickReaction = async (emoji: string) => {
+    if (!currentUser) {
+      onRequestAuth();
+      return;
+    }
+
+    const viewerName = (userAccount?.displayName || currentUser.displayName || 'Membre FJ')
+      .trim()
+      .slice(0, 80);
+    const viewerAvatarUrl = (userAccount?.avatarUrl || currentUser.photoURL || '').slice(0, 1000);
+    const nowIso = new Date().toISOString();
+    const interactionId = `${activeStory.id}_${currentUser.uid}`;
+
+    setInteractions((prev) => {
+      const existing = prev.find((item) => item.viewerUid === currentUser.uid);
+      const nextItem: StoryInteraction = {
+        id: interactionId,
+        statutId: activeStory.id,
+        viewerUid: currentUser.uid,
+        viewerName,
+        viewerAvatarUrl,
+        reaction: emoji,
+        viewedAt: existing?.viewedAt || nowIso,
+        reactedAt: nowIso,
+      };
+      return [nextItem, ...prev.filter((item) => item.viewerUid !== currentUser.uid)];
+    });
+
+    await recordSupabaseStatutReaction({
+      statutId: activeStory.id,
+      viewerUid: currentUser.uid,
+      viewerName,
+      viewerAvatarUrl,
+      reaction: emoji,
+    });
+
+    await sendQuickReply(`${emoji} (réaction à votre statut « ${activeStory.title} »)`);
+  };
+
+  const viewCount = interactions.length;
+  const reactionsList = interactions.filter((item) => Boolean(item.reaction));
+  const uniqueReactionEmojis = Array.from(
+    new Set(reactionsList.map((item) => item.reaction).filter((r): r is string => Boolean(r)))
+  ).slice(0, 4);
+  const myReaction = currentUser
+    ? interactions.find((item) => item.viewerUid === currentUser.uid)?.reaction
+    : undefined;
+  const displayedInteractions = viewersFilter === 'reactions' ? reactionsList : interactions;
 
   const handleStagePointerDown = () => {
     pointerDownTimeRef.current = performance.now();
@@ -728,26 +879,69 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
               </div>
             )}
 
+          {/* Story Views & Reactions Summary Bar */}
+          <div className="flex items-center justify-between gap-2 px-1">
+            <button
+              type="button"
+              onClick={() => setIsViewersOpen(true)}
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white cursor-pointer transition-colors"
+            >
+              <Eye className="w-3.5 h-3.5 text-blue-300 shrink-0" />
+              <span className="tabular-nums">
+                {viewCount} vue{viewCount > 1 ? 's' : ''}
+              </span>
+              {reactionsList.length > 0 && (
+                <>
+                  <span className="text-white/40">·</span>
+                  <span className="inline-flex items-center gap-0.5">
+                    {uniqueReactionEmojis.map((em) => (
+                      <span key={em} className="text-xs leading-none">
+                        {em}
+                      </span>
+                    ))}
+                  </span>
+                  <span className="text-blue-200 tabular-nums">
+                    {reactionsList.length} réaction{reactionsList.length > 1 ? 's' : ''}
+                  </span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsViewersOpen(true)}
+              className="text-[11px] font-semibold text-blue-200 hover:text-white underline cursor-pointer"
+            >
+              Voir qui a vu
+            </button>
+          </div>
+
           {/* Quick Follow / Contact / WhatsApp + Reply (hidden on user's own story) */}
           {isAuthor ? (
-            <p className="text-xs text-slate-300 text-center py-1">
-              Votre statut publié · visible par la communauté FJ Cameroun
+            <p className="text-xs text-slate-300 text-center py-0.5">
+              Votre statut publié · Appuyez sur les vues ci-dessus pour voir la liste
             </p>
           ) : (
             <>
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  {QUICK_REACTIONS.map((emoji) => (
-                    <button
-                      key={emoji}
-                      type="button"
-                      onClick={() => sendQuickReply(`${emoji} (réaction à votre statut « ${activeStory.title} »)`)}
-                      className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-base flex items-center justify-center transition-transform active:scale-125 cursor-pointer"
-                      aria-label={`Réagir avec ${emoji}`}
-                    >
-                      {emoji}
-                    </button>
-                  ))}
+                  {QUICK_REACTIONS.map((emoji) => {
+                    const isSelected = myReaction === emoji;
+                    return (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => void handleQuickReaction(emoji)}
+                        className={`w-9 h-9 rounded-full text-base flex items-center justify-center transition-transform active:scale-125 cursor-pointer ${
+                          isSelected
+                            ? 'bg-blue-500/40 ring-2 ring-blue-400 scale-105'
+                            : 'bg-white/10 hover:bg-white/20'
+                        }`}
+                        aria-label={`Réagir avec ${emoji}`}
+                      >
+                        {emoji}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -832,6 +1026,122 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
             </>
           )}
         </div>
+
+        {/* Viewers & Reactions Drawer Sheet */}
+        {isViewersOpen && (
+          <div
+            className="absolute inset-0 z-40 bg-black/70 backdrop-blur-sm flex flex-col justify-end"
+            onClick={() => setIsViewersOpen(false)}
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+          >
+            <div
+              className="w-full max-h-[70%] bg-[#0D1E40] border-t border-white/15 rounded-t-3xl flex flex-col overflow-hidden shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                    <Eye className="w-4 h-4 text-blue-400" />
+                    Vues et réactions ({viewCount})
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    {reactionsList.length} réaction{reactionsList.length > 1 ? 's' : ''} enregistrée
+                    {reactionsList.length > 1 ? 's' : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsViewersOpen(false)}
+                  className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+                  aria-label="Fermer la liste des vues"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="px-4 pt-3 pb-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setViewersFilter('all')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                    viewersFilter === 'all'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                  }`}
+                >
+                  Toutes les vues ({viewCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewersFilter('reactions')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                    viewersFilter === 'reactions'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                  }`}
+                >
+                  Réactions ({reactionsList.length})
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto px-4 pb-5 space-y-2">
+                {displayedInteractions.length === 0 ? (
+                  <p className="text-xs text-slate-300 text-center py-8">
+                    {viewersFilter === 'reactions'
+                      ? 'Aucune réaction pour le moment.'
+                      : 'Aucune vue enregistrée pour ce statut pour le moment.'}
+                  </p>
+                ) : (
+                  displayedInteractions.map((item) => (
+                    <button
+                      key={item.viewerUid}
+                      type="button"
+                      onClick={() => {
+                        if (!onOpenProfile) return;
+                        setIsViewersOpen(false);
+                        onClose();
+                        onOpenProfile({
+                          uid: item.viewerUid,
+                          name: item.viewerName,
+                          avatarUrl: item.viewerAvatarUrl,
+                        });
+                      }}
+                      className="w-full p-2.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-between gap-3 text-left cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <StoryAvatarVisual
+                          name={item.viewerName}
+                          avatarUrl={item.viewerAvatarUrl}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-white truncate">
+                            {item.viewerName}
+                          </p>
+                          <p className="text-[11px] text-slate-300">
+                            {item.reaction ? 'A réagi · ' : 'A vu · '}
+                            {formatRelativeTime(item.reactedAt || item.viewedAt)}
+                          </p>
+                        </div>
+                      </div>
+                      {item.reaction && (
+                        <span
+                          className="w-9 h-9 rounded-full bg-white/10 border border-white/15 flex items-center justify-center text-lg shrink-0"
+                          aria-label={`Réaction ${item.reaction}`}
+                        >
+                          {item.reaction}
+                        </span>
+                      )}
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Desktop Next Author Arrow */}

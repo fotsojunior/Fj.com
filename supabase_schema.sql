@@ -176,6 +176,49 @@ create policy "statuts_delete_own_or_admin" on public.statuts
     or public.is_fj_admin()
   );
 
+create table if not exists public.statut_interactions (
+  id text primary key,
+  statut_id text not null,
+  viewer_uid text not null,
+  viewer_name text not null,
+  viewer_avatar_url text default '',
+  reaction text default '',
+  viewed_at timestamptz not null default now(),
+  reacted_at timestamptz
+);
+
+create index if not exists idx_statut_interactions_statut on public.statut_interactions (statut_id, viewed_at desc);
+
+alter table public.statut_interactions enable row level security;
+
+drop policy if exists "statut_interactions_select_all" on public.statut_interactions;
+create policy "statut_interactions_select_all" on public.statut_interactions
+  for select using (true);
+
+drop policy if exists "statut_interactions_insert_own" on public.statut_interactions;
+create policy "statut_interactions_insert_own" on public.statut_interactions
+  for insert with check (
+    auth.uid()::text = viewer_uid
+    and char_length(viewer_name) <= 100
+    and char_length(coalesce(reaction, '')) <= 16
+  );
+
+drop policy if exists "statut_interactions_update_own" on public.statut_interactions;
+create policy "statut_interactions_update_own" on public.statut_interactions
+  for update using (auth.uid()::text = viewer_uid)
+  with check (
+    auth.uid()::text = viewer_uid
+    and char_length(viewer_name) <= 100
+    and char_length(coalesce(reaction, '')) <= 16
+  );
+
+drop policy if exists "statut_interactions_delete_own_or_admin" on public.statut_interactions;
+create policy "statut_interactions_delete_own_or_admin" on public.statut_interactions
+  for delete using (
+    auth.uid()::text = viewer_uid
+    or public.is_fj_admin()
+  );
+
 -- -----------------------------------------------------------------------------
 -- 3. Technicians Directory (protected verification badge & rating fields)
 -- -----------------------------------------------------------------------------
@@ -986,6 +1029,7 @@ begin
   foreach tbl in array array[
     'posts',
     'statuts',
+    'statut_interactions',
     'service_requests',
     'notifications',
     'fj_messages',

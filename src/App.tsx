@@ -42,6 +42,7 @@ import { FloatingHelpWidget } from './components/FloatingHelpWidget';
 import {
   CreateStoryModal,
   ServiceRequestModal,
+  UrgentDispatchModal,
 } from './components/Modals';
 import {
   IncomingNotificationBanner,
@@ -583,6 +584,7 @@ export default function App() {
     city: string;
     suggestedRate?: number;
   } | null>(null);
+  const [urgentDispatchOpen, setUrgentDispatchOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [postPublishData, setPostPublishData] = useState<PostPublishModalData | null>(null);
   const [publishTasks, setPublishTasks] = useState<BackgroundPublishTask[]>([]);
@@ -2168,6 +2170,7 @@ export default function App() {
   useBackHandler(createStoryOpen, () => setCreateStoryOpen(false));
   useBackHandler(profileTarget !== null, () => setProfileTarget(null));
   useBackHandler(bookingTarget !== null, () => setBookingTarget(null));
+  useBackHandler(urgentDispatchOpen, () => setUrgentDispatchOpen(false));
   useBackHandler(chatTarget !== null, () => setChatTarget(null));
   useBackHandler(notificationsOpen, () => setNotificationsOpen(false));
   useBackHandler(lightboxState !== null, () => setLightboxState(null));
@@ -4120,27 +4123,7 @@ export default function App() {
 
                   <button
                     type="button"
-                    onClick={() => {
-                      const targetTech =
-                        filteredTechnicians[0]?.tech || allTechnicians[0];
-                      if (!targetTech) {
-                        showToast(
-                          'Aucun technicien inscrit pour le moment. Créez un profil dans Compte.'
-                        );
-                        setAccountSubTab('profile');
-                        setActiveTab('compte');
-                        return;
-                      }
-                      setBookingTarget({
-                        technicianUid: targetTech.uid,
-                        technicianName: targetTech.name,
-                        category:
-                          selectedCategory !== 'Toutes' ? selectedCategory : targetTech.specialty,
-                        city:
-                          selectedCity !== 'Toutes les villes' ? selectedCity : targetTech.city,
-                        suggestedRate: targetTech.hourlyRateFcfa || 5000,
-                      });
-                    }}
+                    onClick={() => setUrgentDispatchOpen(true)}
                     className="min-h-[42px] px-4 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-blue-700 dark:bg-[#152B56] dark:hover:bg-[#1D3970] dark:border-blue-400/30 text-xs font-semibold dark:text-blue-200 inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Send className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
@@ -5296,6 +5279,30 @@ export default function App() {
         onRequestAuth={handleAuth}
         onClose={() => setBookingTarget(null)}
         onCreated={showToast}
+      />
+
+      <UrgentDispatchModal
+        isOpen={urgentDispatchOpen}
+        initialCategory={selectedCategory !== 'Toutes' ? selectedCategory : 'Électricité'}
+        initialCity={
+          selectedCity !== 'Toutes les villes'
+            ? selectedCity
+            : userAccount?.city || 'Bertoua'
+        }
+        allTechnicians={allTechnicians}
+        currentUser={currentUser}
+        userAccount={userAccount}
+        onRequestAuth={handleAuth}
+        onOpenChat={(target) => {
+          setUrgentDispatchOpen(false);
+          setChatTarget(target);
+        }}
+        onClose={() => setUrgentDispatchOpen(false)}
+        onDispatched={(count, category, city) =>
+          showToast(
+            `Message « Dépannage urgent » envoyé à ${count} technicien${count > 1 ? 's' : ''} en ${category} à ${city} !`
+          )
+        }
       />
 
       <PhotoLightboxModal

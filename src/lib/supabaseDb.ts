@@ -14,6 +14,7 @@ import type {
   ServiceRequest,
   ServiceRequestStatus,
   ShopStorefront,
+  StoryInteraction,
   TechnicianProfile,
   UserAccount,
   VideoComment,
@@ -977,6 +978,259 @@ export async function sendSupabaseFjMessage(params: {
 
   emitSupabaseSync('fj_messages');
   return created;
+}
+
+export interface UrgentDispatchRecipient {
+  uid: string;
+  name: string;
+  avatarUrl?: string;
+  whatsappPhone?: string;
+}
+
+export async function sendSupabaseUrgentDispatchMessages(params: {
+  senderUid: string;
+  senderName: string;
+  senderAvatarUrl: string;
+  category: string;
+  city: string;
+  details?: string;
+  recipients: UrgentDispatchRecipient[];
+}): Promise<{
+  sentCount: number;
+  failedCount: number;
+  sentRecipients: UrgentDispatchRecipient[];
+  messageText: string;
+}> {
+  const uniqueMap = new Map<string, UrgentDispatchRecipient>();
+  for (const r of params.recipients) {
+    const uid = String(r.uid || '').trim();
+    if (!uid || uid === params.senderUid || uniqueMap.has(uid)) continue;
+    uniqueMap.set(uid, { ...r, uid });
+  }
+
+  const targets = Array.from(uniqueMap.values());
+  const cleanDetails = String(params.details || '').trim().slice(0, 600);
+  const messageText = cleanDetails
+    ? `Dépannage urgent (${params.category} · ${params.city}) : ${cleanDetails}`
+    : `Dépannage urgent — ${params.category} (${params.city})`;
+  const contextTitle = `Dépannage urgent · ${params.category} (${params.city})`.slice(0, 120);
+  const notifTitle = `Dépannage urgent de ${params.senderName}`.slice(0, 120);
+
+  const sentRecipients: UrgentDispatchRecipient[] = [];
+  let failedCount = 0;
+
+  for (let i = 0; i < targets.length; i += 5) {
+    const batch = targets.slice(i, i + 5);
+    const results = await Promise.allSettled(
+      batch.map((tech) =>
+        sendSupabaseFjMessage({
+          senderUid: params.senderUid,
+          senderName: params.senderName,
+          senderAvatarUrl: params.senderAvatarUrl,
+          recipientUid: tech.uid,
+          recipientName: (tech.name || 'Technicien FJ').slice(0, 80),
+          contextTitle,
+          text: messageText,
+          notificationTitle: notifTitle,
+        })
+      )
+    );
+    results.forEach((res, idx) => {
+      if (res.status === 'fulfilled') {
+        sentRecipients.push(batch[idx]);
+      } else {
+        failedCount += 1;
+      }
+    });
+  }
+
+  return {
+    sentCount: sentRecipients.length,
+    failedCount,
+    sentRecipients,
+    messageText,
+  };
+}
+
+// --- Statut Views & Reactions ---
+
+const LOCAL_STATUT_INTERACTIONS_KEY = 'fj_statut_interactions_v1';
+
+function readLocalStatutInteractions(statutId: string): StoryInteraction[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(LOCAL_STATUT_INTERACTIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, StoryInteraction[]>;
+    const list = parsed?.[statutId];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function upsertLocalStatutInteraction(item: StoryInteraction): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(LOCAL_STATUT_INTERACTIONS_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, StoryInteraction[]>) : {};
+    const current = Array.isArray(parsed[item.statutId]) ? parsed[item.statutId] : [];
+    const existingIdx = current.findIndex((x) => x.viewerUid === item.viewerUid);
+    if (existingIdx >= 0) {
+      const existing = current[existingIdx];
+      current[existingIdx] = {
+        ...existing,
+        ...item,
+        reaction: item.reaction || existing.reaction || '',
+        reactedAt: item.reactedAt || existing.reactedAt,
+      };
+    } else {
+      current.unshift(item);
+    }
+    parsed[item.statutId] = current.slice(0, 150);
+    // Keep cache bounded to most recent 40 stories
+    const keys = Object.keys(parsed);
+    if (keys.length > 40) {
+      for (const oldKey of keys.slice(0, keys.length - 40)) {
+        delete parsed[oldKey];
+      }
+    }
+    localStorage.setItem(LOCAL_STATUT_INTERACTIONS_KEY, JSON.stringify(parsed));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function mapStatutInteractionRow(row: Record<string, unknown>): StoryInteraction {
+  return {
+    id: String(row.id || ''),
+    statutId: String(row.statut_id || ''),
+    viewerUid: String(row.viewer_uid || ''),
+    viewerName: String(row.viewer_name || 'Membre FJ'),
+    viewerAvatarUrl: sanitizeMediaUrl(String(row.viewer_avatar_url || '')),
+    reaction: row.reaction ? String(row.reaction) : '',
+    viewedAt: row.viewed_at,
+    reactedAt: row.reacted_at || undefined,
+  };
+}
+
+export async function fetchSupabaseStatutInteractions(
+  statutId: string
+): Promise<StoryInteraction[]> {
+  if (!statutId) return [];
+  const localList = readLocalStatutInteractions(statutId);
+  const { data, error } = await supabase
+    .from('statut_interactions')
+    .select('*')
+    .eq('statut_id', statutId)
+    .order('viewed_at', { ascending: false })
+    .limit(200);
+
+  if (error || !Array.isArray(data)) {
+    if (error && !isMissingTableError(error)) {
+      console.warn('Supabase statut_interactions fetch error:', error.message);
+    }
+    return localList;
+  }
+
+  const merged = new Map<string, StoryInteraction>();
+  for (const localItem of localList) {
+    merged.set(localItem.viewerUid, localItem);
+  }
+  for (const row of data as Record<string, unknown>[]) {
+    const mapped = mapStatutInteractionRow(row);
+    merged.set(mapped.viewerUid, mapped);
+  }
+
+  return Array.from(merged.values()).sort(
+    (a, b) =>
+      Date.parse(String(b.reactedAt || b.viewedAt || '')) -
+      Date.parse(String(a.reactedAt || a.viewedAt || ''))
+  );
+}
+
+export async function recordSupabaseStatutView(params: {
+  statutId: string;
+  viewerUid: string;
+  viewerName: string;
+  viewerAvatarUrl?: string;
+}): Promise<void> {
+  if (!params.statutId || !params.viewerUid) return;
+  const interactionId = `${params.statutId}_${params.viewerUid}`;
+  const nowIso = new Date().toISOString();
+  const safeName = (params.viewerName || 'Membre FJ').trim().slice(0, 100) || 'Membre FJ';
+  const safeAvatar = sanitizeMediaUrl(params.viewerAvatarUrl || '').slice(0, 1000);
+
+  upsertLocalStatutInteraction({
+    id: interactionId,
+    statutId: params.statutId,
+    viewerUid: params.viewerUid,
+    viewerName: safeName,
+    viewerAvatarUrl: safeAvatar,
+    viewedAt: nowIso,
+  });
+
+  const { error } = await supabase.from('statut_interactions').upsert(
+    {
+      id: interactionId,
+      statut_id: params.statutId,
+      viewer_uid: params.viewerUid,
+      viewer_name: safeName,
+      viewer_avatar_url: safeAvatar,
+      viewed_at: nowIso,
+    },
+    { onConflict: 'id', ignoreDuplicates: true }
+  );
+
+  if (error && !isMissingTableError(error)) {
+    console.warn('Supabase statut view record error:', error.message);
+  }
+  emitSupabaseSync('statut_interactions');
+}
+
+export async function recordSupabaseStatutReaction(params: {
+  statutId: string;
+  viewerUid: string;
+  viewerName: string;
+  viewerAvatarUrl?: string;
+  reaction: string;
+}): Promise<void> {
+  if (!params.statutId || !params.viewerUid || !params.reaction.trim()) return;
+  const interactionId = `${params.statutId}_${params.viewerUid}`;
+  const nowIso = new Date().toISOString();
+  const safeName = (params.viewerName || 'Membre FJ').trim().slice(0, 100) || 'Membre FJ';
+  const safeAvatar = sanitizeMediaUrl(params.viewerAvatarUrl || '').slice(0, 1000);
+  const safeReaction = params.reaction.trim().slice(0, 16);
+
+  upsertLocalStatutInteraction({
+    id: interactionId,
+    statutId: params.statutId,
+    viewerUid: params.viewerUid,
+    viewerName: safeName,
+    viewerAvatarUrl: safeAvatar,
+    reaction: safeReaction,
+    viewedAt: nowIso,
+    reactedAt: nowIso,
+  });
+
+  const { error } = await supabase.from('statut_interactions').upsert(
+    {
+      id: interactionId,
+      statut_id: params.statutId,
+      viewer_uid: params.viewerUid,
+      viewer_name: safeName,
+      viewer_avatar_url: safeAvatar,
+      reaction: safeReaction,
+      viewed_at: nowIso,
+      reacted_at: nowIso,
+    },
+    { onConflict: 'id' }
+  );
+
+  if (error && !isMissingTableError(error)) {
+    console.warn('Supabase statut reaction record error:', error.message);
+  }
+  emitSupabaseSync('statut_interactions');
 }
 
 // --- Follows, Favorites, Reviews ---

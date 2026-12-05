@@ -41,6 +41,7 @@ import {
   X,
 } from 'lucide-react';
 import { CAMEROON_CITIES, SERVICE_CATEGORIES } from '../data/cameroonData';
+import { isAuthorizedAdminUser } from '../lib/admin';
 import { useBackHandler } from '../lib/backNavigation';
 import {
   createSupabaseVideoComment,
@@ -2783,9 +2784,11 @@ export const VideosView: React.FC<VideosViewProps> = ({
           {/* Top overlay bar */}
           <div className="absolute top-0 inset-x-0 z-30 flex items-center justify-between px-4 py-3 bg-gradient-to-b from-black/80 to-transparent pointer-events-none">
             <div className="flex items-center gap-2 pointer-events-auto">
-              <span className="text-xs font-semibold bg-black/50 px-3 py-1.5 rounded-full border border-white/15 tabular-nums">
-                {activeSlideIndex + 1} / {filteredVideos.length}
-              </span>
+              {isAuthorizedAdminUser(currentUser) && (
+                <span className="text-xs font-semibold bg-black/50 px-3 py-1.5 rounded-full border border-white/15 tabular-nums">
+                  {activeSlideIndex + 1} / {filteredVideos.length}
+                </span>
+              )}
               <button
                 type="button"
                 onClick={handleToggleAudio}

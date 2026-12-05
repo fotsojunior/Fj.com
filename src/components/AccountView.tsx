@@ -35,7 +35,7 @@ import {
   uploadCompressedMedia,
   type CompressedImageResult,
 } from '../lib/mediaCompression';
-import { isValidFirestoreId } from '../lib/notifications';
+import { getTimestampMillis, isValidFirestoreId } from '../lib/notifications';
 import { dispatchBackgroundPushNotification } from '../lib/pushNotifications';
 import {
   saveSupabaseTechnicianProfile,
@@ -1596,47 +1596,73 @@ export const AccountView: React.FC<AccountViewProps> = ({
                         '';
                       const partnerAvatar =
                         m.senderUid === currentUser.uid ? lookupAvatar : m.senderAvatarUrl;
+                      const prev = map.get(partnerUid);
+                      const useCurrent =
+                        !prev ||
+                        getTimestampMillis(m.createdAt) >= getTimestampMillis(prev.lastMessage.createdAt);
                       map.set(partnerUid, {
                         partnerUid,
-                        partnerName,
-                        partnerAvatar: partnerAvatar || map.get(partnerUid)?.partnerAvatar || '',
-                        lastMessage: m,
+                        partnerName: useCurrent ? partnerName : prev.partnerName,
+                        partnerAvatar: partnerAvatar || prev?.partnerAvatar || '',
+                        lastMessage: useCurrent ? m : prev.lastMessage,
                       });
                       return map;
                     }, new Map<string, { partnerUid: string; partnerName: string; partnerAvatar: string; lastMessage: FjMessage }>())
                     .values()
-                ).map((thread) => (
-                  <div
-                    key={thread.partnerUid}
-                    className="bg-white border border-slate-200 dark:bg-[#122449] dark:border-white/10 rounded-2xl p-4 flex items-center justify-between gap-3 shadow-sm dark:shadow-none"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <StoryAvatarVisual
-                        name={thread.partnerName}
-                        avatarUrl={thread.partnerAvatar}
-                        size="sm"
-                      />
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{thread.partnerName}</p>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 truncate">{thread.lastMessage.text}</p>
+                )
+                  .sort(
+                    (a, b) =>
+                      getTimestampMillis(b.lastMessage.createdAt) -
+                      getTimestampMillis(a.lastMessage.createdAt)
+                  )
+                  .map((thread) => {
+                    const isUrgentThread =
+                      thread.lastMessage.text.toLowerCase().includes('dépannage urgent') ||
+                      (thread.lastMessage.contextTitle || '').toLowerCase().includes('dépannage urgent');
+                    return (
+                      <div
+                        key={thread.partnerUid}
+                        className="bg-white border border-slate-200 dark:bg-[#122449] dark:border-white/10 rounded-2xl p-4 flex items-center justify-between gap-3 shadow-sm dark:shadow-none"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <StoryAvatarVisual
+                            name={thread.partnerName}
+                            avatarUrl={thread.partnerAvatar}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                                {thread.partnerName}
+                              </p>
+                              {isUrgentThread && (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-400/40 text-[10px] font-bold shrink-0">
+                                  Urgent
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                              {thread.lastMessage.text}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenChat({
+                              recipientUid: thread.partnerUid,
+                              recipientName: thread.partnerName,
+                              recipientAvatarUrl: thread.partnerAvatar,
+                              contextTitle: thread.lastMessage.contextTitle,
+                            })
+                          }
+                          className="min-h-[38px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                        >
+                          Répondre
+                        </button>
                       </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onOpenChat({
-                          recipientUid: thread.partnerUid,
-                          recipientName: thread.partnerName,
-                          recipientAvatarUrl: thread.partnerAvatar,
-                          contextTitle: thread.lastMessage.contextTitle,
-                        })
-                      }
-                      className="min-h-[38px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shrink-0 cursor-pointer"
-                    >
-                      Répondre
-                    </button>
-                  </div>
-                ))}
+                    );
+                  })}
               </div>
             )}
           </div>

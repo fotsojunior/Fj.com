@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppUser as User } from '../lib/supabase';
 import {
+  AlertTriangle,
   Camera,
   CheckCircle2,
   ChevronDown,
@@ -13,12 +14,14 @@ import {
   MapPin,
   Maximize2,
   MessageCircle,
+  MessageSquare,
   MessageSquarePlus,
   Send,
   ShieldCheck,
   Star,
   UserCheck,
   UserPlus,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -45,6 +48,8 @@ import {
   createSupabaseReview,
   createSupabaseServiceRequest,
   fetchSupabaseReviews,
+  sendSupabaseUrgentDispatchMessages,
+  type UrgentDispatchRecipient,
 } from '../lib/supabaseDb';
 import { trackAnalyticsEvent } from '../lib/consentAnalytics';
 import { buildProfileShareUrl } from '../lib/share';
@@ -1522,3 +1527,402 @@ export const ServiceRequestModal: React.FC<ServiceRequestModalProps> = ({
     </div>
   );
 };
+
+interface UrgentDispatchModalProps {
+  isOpen: boolean;
+  initialCategory: string;
+  initialCity: string;
+  allTechnicians: TechnicianProfile[];
+  currentUser: User | null;
+  userAccount: UserAccount | null;
+  onRequestAuth: () => void;
+  onOpenChat: (target: ChatTarget) => void;
+  onClose: () => void;
+  onDispatched: (count: number, category: string, city: string) => void;
+}
+
+export const UrgentDispatchModal: React.FC<UrgentDispatchModalProps> = ({
+  isOpen,
+  initialCategory,
+  initialCity,
+  allTechnicians,
+  currentUser,
+  userAccount,
+  onRequestAuth,
+  onOpenChat,
+  onClose,
+  onDispatched,
+}) => {
+  const availableCities = useMemo(
+    () => CAMEROON_CITIES.filter((c) => c !== 'Toutes les villes'),
+    []
+  );
+  const [category, setCategory] = useState(SERVICE_CATEGORIES[0]?.id || 'Électricité');
+  const [city, setCity] = useState('Bertoua');
+  const [details, setDetails] = useState('');
+  const [honeypot, setHoneypot] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [sentSummary, setSentSummary] = useState<{
+    category: string;
+    city: string;
+    recipients: UrgentDispatchRecipient[];
+  } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const validCat = SERVICE_CATEGORIES.some((c) => c.id === initialCategory)
+      ? initialCategory
+      : SERVICE_CATEGORIES[0]?.id || 'Électricité';
+    const validCity = availableCities.includes(initialCity)
+      ? initialCity
+      : availableCities.includes(userAccount?.city || '')
+        ? (userAccount?.city as string)
+        : 'Bertoua';
+    setCategory(validCat);
+    setCity(validCity);
+    setDetails('');
+    setHoneypot('');
+    setErrorMsg('');
+    setSentSummary(null);
+    stampFormAntiSpam('urgent_dispatch');
+  }, [isOpen, initialCategory, initialCity, availableCities, userAccount?.city]);
+
+  const matchingTechnicians = useMemo(() => {
+    const normCategory = category.trim().toLowerCase();
+    const normCity = city.trim().toLowerCase();
+    const seen = new Set<string>();
+    const matches: TechnicianProfile[] = [];
+
+    for (const tech of allTechnicians) {
+      if (!tech.uid || tech.uid === currentUser?.uid) continue;
+      if (seen.has(tech.uid)) continue;
+      const techCat = String(tech.specialty || '').trim().toLowerCase();
+      const techCity = String(tech.city || '').trim().toLowerCase();
+      if (techCat === normCategory && techCity === normCity) {
+        seen.add(tech.uid);
+        matches.push(tech);
+      }
+    }
+
+    return matches.sort((a, b) => {
+      if (a.verified !== b.verified) return a.verified ? -1 : 1;
+      return (b.rating || 0) - (a.rating || 0);
+    });
+  }, [allTechnicians, category, city, currentUser?.uid]);
+
+  if (!isOpen) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    if (!currentUser) {
+      onRequestAuth();
+      return;
+    }
+
+    const spamError = checkFormAntiSpam('urgent_dispatch', honeypot, 4000);
+    if (spamError) {
+      setErrorMsg(spamError);
+      return;
+    }
+
+    if (matchingTechnicians.length === 0) {
+      setErrorMsg(
+        `Aucun technicien inscrit en ${category} à ${city} pour le moment. Essayez une autre ville ou un autre domaine.`
+      );
+      return;
+    }
+
+    const cleanDetails = details.trim();
+    if (cleanDetails) {
+      const textErr = validateTextRange(cleanDetails, 'Message', 2, 500);
+      if (textErr) {
+        setErrorMsg(textErr);
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    try {
+      const senderName = (
+        userAccount?.displayName ||
+        currentUser.displayName ||
+        'Client FJ'
+      )
+        .trim()
+        .slice(0, VALIDATION_LIMITS.NAME_MAX);
+      const senderAvatarUrl = (userAccount?.avatarUrl || currentUser.photoURL || '').slice(
+        0,
+        1000
+      );
+
+      const result = await sendSupabaseUrgentDispatchMessages({
+        senderUid: currentUser.uid,
+        senderName,
+        senderAvatarUrl,
+        category,
+        city,
+        details: cleanDetails,
+        recipients: matchingTechnicians.map((tech) => ({
+          uid: tech.uid,
+          name: tech.name,
+          avatarUrl: tech.avatarUrl,
+          whatsappPhone: tech.whatsappPhone,
+        })),
+      });
+
+      if (result.sentCount === 0) {
+        setErrorMsg(
+          "Impossible d'envoyer le message d'urgence pour le moment. Réessayez dans un instant."
+        );
+        return;
+      }
+
+      for (const tech of result.sentRecipients) {
+        if (isValidFirestoreId(tech.uid)) {
+          dispatchBackgroundPushNotification(currentUser, {
+            recipientUid: tech.uid,
+            type: 'message',
+            title: `Dépannage urgent · ${category} (${city})`,
+            body: result.messageText.slice(0, 220),
+            senderName,
+            url: `/?tab=compte&subtab=requests&chatUid=${encodeURIComponent(currentUser.uid)}&chatName=${encodeURIComponent(senderName)}`,
+          });
+        }
+      }
+
+      trackAnalyticsEvent('service_request_submit', { city, category, urgentBroadcast: 1 });
+      setSentSummary({
+        category,
+        city,
+        recipients: result.sentRecipients,
+      });
+      onDispatched(result.sentCount, category, city);
+    } catch (error) {
+      setErrorMsg(
+        error instanceof Error
+          ? error.message
+          : "Impossible d'envoyer l'alerte de dépannage urgent."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Dépannage urgent — Alerte aux techniciens"
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full sm:max-w-lg bg-white border border-slate-200 text-slate-900 dark:bg-[#0F2145] dark:border-white/15 dark:text-white rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl max-h-[92vh] overflow-y-auto"
+      >
+        <div className="flex items-center justify-between mb-4">
+          <div>
+            <p className="text-xs font-semibold text-amber-600 dark:text-amber-300 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              Alerte rapide · Messagerie FJ
+            </p>
+            <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+              Dépannage urgent
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-white/10 dark:hover:bg-white/20 dark:text-white cursor-pointer"
+            aria-label="Fermer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {!currentUser ? (
+          <div className="text-center py-6 space-y-4">
+            <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto" />
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Connectez-vous avec Google pour envoyer automatiquement un message &laquo; Dépannage urgent &raquo; à tous les techniciens du domaine et de la ville choisis et discuter avec eux en direct.
+            </p>
+            <button
+              type="button"
+              onClick={onRequestAuth}
+              className="w-full min-h-[46px] rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm cursor-pointer"
+            >
+              Continuer avec Google
+            </button>
+          </div>
+        ) : sentSummary ? (
+          <div className="space-y-4">
+            <div className="rounded-2xl bg-emerald-50 border border-emerald-200 dark:bg-emerald-500/15 dark:border-emerald-400/30 p-4 flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-300 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-emerald-900 dark:text-emerald-200">
+                  Message &laquo; Dépannage urgent &raquo; envoyé !
+                </p>
+                <p className="text-xs text-emerald-800 dark:text-emerald-100/90">
+                  {sentSummary.recipients.length} technicien
+                  {sentSummary.recipients.length > 1 ? 's' : ''} en{' '}
+                  <strong>{sentSummary.category}</strong> à{' '}
+                  <strong>{sentSummary.city}</strong>{' '}
+                  {sentSummary.recipients.length > 1 ? 'ont' : 'a'} reçu votre alerte dans la messagerie FJ.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2 max-h-60 overflow-y-auto">
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-300">
+                Discuter directement sur FJ :
+              </p>
+              {sentSummary.recipients.map((tech) => (
+                <div
+                  key={tech.uid}
+                  className="p-3 rounded-2xl bg-slate-50 border border-slate-200 dark:bg-[#152B56] dark:border-white/10 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <StoryAvatarVisual name={tech.name} avatarUrl={tech.avatarUrl} size="sm" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        {tech.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-300 truncate">
+                        {sentSummary.category} · {sentSummary.city}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenChat({
+                        recipientUid: tech.uid,
+                        recipientName: tech.name,
+                        recipientAvatarUrl: tech.avatarUrl,
+                        contextTitle: `Dépannage urgent · ${sentSummary.category} (${sentSummary.city})`,
+                      })
+                    }
+                    className="min-h-[38px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    Discuter
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full min-h-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white text-sm font-semibold cursor-pointer"
+            >
+              Fermer
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} noValidate className="space-y-4">
+            <HoneypotField value={honeypot} onChange={setHoneypot} fieldName="urgent_dispatch_hp" />
+
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Tous les techniciens du domaine et de la ville choisis recevront automatiquement un message{' '}
+              <strong className="text-slate-900 dark:text-white">Dépannage urgent</strong> dans leur messagerie FJ et pourront discuter directement avec vous.
+            </p>
+
+            {errorMsg && (
+              <p
+                role="alert"
+                className="text-xs text-red-700 bg-red-50 border border-red-200 dark:text-red-300 dark:bg-red-500/15 dark:border-red-400/30 rounded-xl px-3 py-2"
+              >
+                {errorMsg}
+              </p>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Domaine d&apos;intervention
+                </label>
+                <div className="relative">
+                  <Wrench className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-300 text-slate-900 dark:bg-[#152B56] dark:border-white/15 dark:text-white rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-blue-500 dark:focus:border-blue-400"
+                  >
+                    {SERVICE_CATEGORIES.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Ville
+                </label>
+                <div className="relative">
+                  <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <select
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-300 text-slate-900 dark:bg-[#152B56] dark:border-white/15 dark:text-white rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-blue-500 dark:focus:border-blue-400"
+                  >
+                    {availableCities.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div
+              className={`rounded-2xl p-3 border text-xs flex items-center justify-between gap-2 ${
+                matchingTechnicians.length > 0
+                  ? 'bg-blue-50 border-blue-200 text-blue-800 dark:bg-blue-500/15 dark:border-blue-400/30 dark:text-blue-200'
+                  : 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-500/15 dark:border-amber-400/30 dark:text-amber-200'
+              }`}
+            >
+              <span>
+                {matchingTechnicians.length > 0
+                  ? `${matchingTechnicians.length} technicien${matchingTechnicians.length > 1 ? 's' : ''} en ${category} trouvé${matchingTechnicians.length > 1 ? 's' : ''} à ${city}`
+                  : `Aucun technicien inscrit en ${category} à ${city} pour l'instant`}
+              </span>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Précisions (optionnel)
+              </label>
+              <textarea
+                rows={2}
+                value={details}
+                onChange={(e) => setDetails(e.target.value)}
+                maxLength={500}
+                placeholder="Ex: Coupure de courant au quartier Mokolo, besoin d'intervention rapide..."
+                className="w-full bg-slate-50 border border-slate-300 text-slate-900 placeholder:text-slate-400 dark:bg-[#152B56] dark:border-white/15 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-blue-500 dark:focus:border-blue-400"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting || matchingTechnicians.length === 0}
+              className="w-full min-h-[48px] rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-55 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <Send className="w-4 h-4" />
+              {submitting
+                ? 'Envoi aux techniciens...'
+                : `Envoyer « Dépannage urgent » (${matchingTechnicians.length})`}
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+};
+
