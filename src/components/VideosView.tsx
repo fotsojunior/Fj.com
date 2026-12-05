@@ -200,6 +200,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
   const [downloadPctById, setDownloadPctById] = useState<Record<string, number>>({});
 
   const feedContainerRef = useRef<HTMLDivElement | null>(null);
+  const storiesStripRef = useRef<HTMLDivElement | null>(null);
   const videoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
   const viewedSessionRef = useRef<Set<string>>(new Set());
   const ignoreVisibilityUntilRef = useRef<number>(0);
@@ -230,6 +231,30 @@ export const VideosView: React.FC<VideosViewProps> = ({
   const videoSelectionTokenRef = useRef(0);
   preparedVideoRef.current = preparedVideo;
   preparedPhotosRef.current = preparedPhotos;
+
+  const { myStoryGroup, otherStoryGroups } = useMemo(() => {
+    const myUidLower = (currentUser?.uid || '').trim().toLowerCase();
+    if (!myUidLower) {
+      return { myStoryGroup: null as StoryGroup | null, otherStoryGroups: storyGroups };
+    }
+    let mine: StoryGroup | null = null;
+    const others: StoryGroup[] = [];
+    for (const g of storyGroups) {
+      if (!mine && g.authorUid.trim().toLowerCase() === myUidLower) {
+        mine = g;
+      } else {
+        others.push(g);
+      }
+    }
+    return { myStoryGroup: mine, otherStoryGroups: others };
+  }, [storyGroups, currentUser?.uid]);
+
+  const myStoryCount = myStoryGroup?.stories.length || 0;
+  useEffect(() => {
+    if (myStoryCount > 0 && storiesStripRef.current) {
+      storiesStripRef.current.scrollTo({ left: 0, behavior: 'smooth' });
+    }
+  }, [myStoryCount]);
 
   useEffect(() => {
     return () => {
@@ -2145,7 +2170,82 @@ export const VideosView: React.FC<VideosViewProps> = ({
             aria-label="Stories"
             className="bg-white border border-slate-200 dark:bg-[#122449] dark:border-white/10 rounded-2xl p-3 shadow-xs dark:shadow-none"
           >
-            <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-0.5">
+            <div
+              ref={storiesStripRef}
+              className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-0.5"
+            >
+              {/* User's own published story ALWAYS first on their phone when present */}
+              {myStoryGroup && (() => {
+                const group = myStoryGroup;
+                const latestStory = group.stories[group.stories.length - 1];
+                const hasUnseen = group.stories.some((s) => !seenStoryIds.has(s.id));
+                const hasVisualMedia =
+                  latestStory?.mediaType !== 'text' &&
+                  Boolean(latestStory?.thumbnailUrl || latestStory?.mediaUrl);
+                const previewImg = hasVisualMedia
+                  ? sanitizeMediaUrl(
+                      latestStory?.thumbnailUrl ||
+                        (latestStory?.mediaType === 'image' ? latestStory.mediaUrl : '')
+                    )
+                  : '';
+                const textCardPreview =
+                  (latestStory?.caption || '').trim() ||
+                  (latestStory?.title || '').trim() ||
+                  'Statut 24 h';
+                const bgAccent = latestStory?.accentColor || '#2563EB';
+                return (
+                  <button
+                    key={group.authorUid}
+                    type="button"
+                    onClick={() => onOpenStory?.(group.authorUid)}
+                    className="relative w-[106px] h-[182px] rounded-2xl overflow-hidden shrink-0 border-2 border-[#2563EB] dark:border-blue-400 bg-slate-900 cursor-pointer group shadow-xs text-left"
+                    style={{
+                      background: `linear-gradient(160deg, ${bgAccent} 0%, #09152B 100%)`,
+                    }}
+                  >
+                    {previewImg ? (
+                      <img
+                        src={previewImg}
+                        alt={group.authorName}
+                        loading="lazy"
+                        decoding="async"
+                        className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                    ) : (
+                      <div className="absolute inset-x-2.5 top-12 bottom-9 flex items-center justify-center text-center">
+                        <p className="text-[11px] font-bold text-white leading-snug line-clamp-5 break-words">
+                          {textCardPreview}
+                        </p>
+                      </div>
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-black/25 pointer-events-none" />
+
+                    <div
+                      className={`absolute top-2.5 left-2.5 rounded-full p-0.5 ${
+                        hasUnseen ? 'bg-[#2563EB]' : 'bg-blue-400'
+                      }`}
+                    >
+                      <StoryAvatarVisual
+                        name={group.authorName}
+                        avatarUrl={group.authorAvatarUrl}
+                        variant={latestStory?.variant}
+                        size="xs"
+                      />
+                    </div>
+
+                    {group.stories.length > 1 && (
+                      <span className="absolute top-2.5 right-2.5 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] font-bold tabular-nums">
+                        {group.stories.length}
+                      </span>
+                    )}
+
+                    <span className="absolute bottom-2 inset-x-2 text-[11px] font-semibold text-white leading-tight line-clamp-2">
+                      Votre story
+                    </span>
+                  </button>
+                );
+              })()}
+
               {/* Create Story Card */}
               <button
                 type="button"
@@ -2175,10 +2275,9 @@ export const VideosView: React.FC<VideosViewProps> = ({
                 </div>
               </button>
 
-              {storyGroups.map((group) => {
+              {otherStoryGroups.map((group) => {
                 const latestStory = group.stories[group.stories.length - 1];
                 const hasUnseen = group.stories.some((s) => !seenStoryIds.has(s.id));
-                const isMine = Boolean(currentUser && group.authorUid === currentUser.uid);
                 const hasVisualMedia =
                   latestStory?.mediaType !== 'text' &&
                   Boolean(latestStory?.thumbnailUrl || latestStory?.mediaUrl);
@@ -2240,7 +2339,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                     )}
 
                     <span className="absolute bottom-2 inset-x-2 text-[11px] font-semibold text-white leading-tight line-clamp-2">
-                      {isMine ? 'Votre story' : group.authorName}
+                      {group.authorName}
                     </span>
                   </button>
                 );

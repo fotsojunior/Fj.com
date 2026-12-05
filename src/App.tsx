@@ -156,7 +156,7 @@ import {
   subscribeBgSyncUpdates,
   triggerBackgroundPublishSync,
 } from './lib/serviceWorker';
-import { isStoryExpired } from './lib/storyUtils';
+import { getStoryCreatedMillis, isStoryExpired } from './lib/storyUtils';
 import { isAuthorizedAdminUser } from './lib/admin';
 import { lazyWithRetry } from './lib/lazyWithRetry';
 import { sanitizeMediaUrl } from './lib/url';
@@ -1081,7 +1081,7 @@ export default function App() {
 
   const refreshSupabaseStatuts = useCallback(async () => {
     try {
-      const items = await fetchActiveSupabaseStatuts(60);
+      const items = await fetchActiveSupabaseStatuts(120);
       setRemoteStories(items);
 
       if (!statutsHydratedRef.current) {
@@ -2051,6 +2051,13 @@ export default function App() {
                 category: safeCategory,
                 accentColor: safeAccentColor,
               });
+              if (createdStatut) {
+                seenStatutIdsRef.current.add(createdStatut.id);
+                setRemoteStories((prev) => [
+                  createdStatut,
+                  ...prev.filter((s) => s.id !== createdStatut.id),
+                ]);
+              }
               await refreshSupabaseStatuts();
               if (followersRef.current.length > 0) {
                 void notifyFollowersAboutActivity({
@@ -2924,15 +2931,17 @@ export default function App() {
     for (const t of allTechnicians) {
       techMap.set(t.uid, t);
     }
+    const myUidLower = (currentUser?.uid || '').trim().toLowerCase();
     const byAuthor = new Map<string, StoryGroup>();
     for (const story of activeStories) {
-      const existing = byAuthor.get(story.authorUid);
+      const authorKey = (story.authorUid || '').trim();
+      const existing = byAuthor.get(authorKey);
       if (existing) {
         existing.stories.push(story);
       } else {
-        const matchedTech = techMap.get(story.authorUid);
-        byAuthor.set(story.authorUid, {
-          authorUid: story.authorUid,
+        const matchedTech = techMap.get(authorKey);
+        byAuthor.set(authorKey, {
+          authorUid: authorKey,
           authorName: story.authorName,
           authorAvatarUrl: story.authorAvatarUrl || matchedTech?.avatarUrl,
           whatsappPhone: matchedTech?.whatsappPhone,
@@ -2943,19 +2952,25 @@ export default function App() {
 
     const groups = Array.from(byAuthor.values()).map((g) => ({
       ...g,
-      stories: [...g.stories].reverse(),
+      stories: [...g.stories].sort(
+        (a, b) =>
+          (getStoryCreatedMillis(a.createdAt) ?? 0) -
+          (getStoryCreatedMillis(b.createdAt) ?? 0)
+      ),
     }));
 
     groups.sort((a, b) => {
-      const aIsMine = Boolean(currentUser && a.authorUid === currentUser.uid);
-      const bIsMine = Boolean(currentUser && b.authorUid === currentUser.uid);
+      const aIsMine = Boolean(myUidLower && a.authorUid.trim().toLowerCase() === myUidLower);
+      const bIsMine = Boolean(myUidLower && b.authorUid.trim().toLowerCase() === myUidLower);
       if (aIsMine !== bIsMine) return aIsMine ? -1 : 1;
 
       const aHasUnseen = a.stories.some((s) => !seenStoryIds.has(s.id));
       const bHasUnseen = b.stories.some((s) => !seenStoryIds.has(s.id));
       if (aHasUnseen !== bHasUnseen) return aHasUnseen ? -1 : 1;
 
-      return 0;
+      const aLatest = getStoryCreatedMillis(a.stories[a.stories.length - 1]?.createdAt) ?? 0;
+      const bLatest = getStoryCreatedMillis(b.stories[b.stories.length - 1]?.createdAt) ?? 0;
+      return bLatest - aLatest;
     });
 
     return groups;
