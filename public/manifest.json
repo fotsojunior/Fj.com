@@ -1,0 +1,32 @@
+{
+  "id": "/",
+  "name": "FJ-Tech Cameroun",
+  "short_name": "FJ-Tech",
+  "description": "Trouvez des techniciens vérifiés pour vos travaux et dépannages, partout au Cameroun.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#0B1A36",
+  "background_color": "#0B1A36",
+  "icons": [
+    {
+      "src": "/favicon-96x96.png",
+      "sizes": "96x96",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

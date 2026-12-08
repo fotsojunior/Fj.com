@@ -1,5 +1,5 @@
 /* FJ Cameroun Service Worker — Offline Shell Cache + Real-Time Web Push */
-const CACHE_NAME = 'fj-cameroun-shell-v6';
+const CACHE_NAME = 'fj-cameroun-shell-v7';
 const MAX_SHELL_CACHE_ENTRIES = 80;
 const DB_NAME = 'fj_bg_sync_db';
 const DB_VERSION = 1;
@@ -7,7 +7,11 @@ const STORE_NAME = 'publish_jobs';
 
 const SHELL_ASSETS = [
   '/',
-  '/manifest.webmanifest',
+  '/manifest.json',
+  '/favicon.ico',
+  '/favicon-96x96.png',
+  '/apple-touch-icon.png',
+  '/icon-512x512.png',
   '/icon.svg',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
@@ -95,6 +99,7 @@ self.addEventListener('fetch', (event) => {
 
   // Static local assets: Stale-while-revalidate with bounded cache
   if (
+    url.pathname === '/manifest.json' ||
     url.pathname.startsWith('/assets/') ||
     /\.(js|css|png|svg|ico|webp|woff2?|webmanifest)$/i.test(url.pathname)
   ) {

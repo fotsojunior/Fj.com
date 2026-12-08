@@ -92,6 +92,45 @@
       ]
     },
     {
+      "source": "/favicon.ico",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "image/x-icon"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400"
+        }
+      ]
+    },
+    {
+      "source": "/(favicon-96x96\\.png|apple-touch-icon\\.png|icon-512x512\\.png|pwa-192x192\\.png|pwa-512x512\\.png|pwa-maskable-512x512\\.png)",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "image/png"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400"
+        }
+      ]
+    },
+    {
+      "source": "/manifest.json",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/manifest+json; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600"
+        }
+      ]
+    },
+    {
       "source": "/api/(.*)",
       "headers": [
         {
@@ -107,7 +146,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|ads\\.txt$|robots\\.txt$|sitemap\\.xml$).*)",
+      "source": "/((?!api/|ads\\.txt$|robots\\.txt$|sitemap\\.xml$|favicon\\.ico$|favicon-96x96\\.png$|apple-touch-icon\\.png$|icon-512x512\\.png$|pwa-192x192\\.png$|pwa-512x512\\.png$|pwa-maskable-512x512\\.png$|icon\\.svg$|manifest\\.json$|manifest\\.webmanifest$|sw\\.js$|og-preview\\.jpg$).*)",
       "destination": "/index.html"
     }
   ]

@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "FJ Cameroun",
-  "short_name": "FJ Cameroun",
+  "name": "FJ-Tech Cameroun",
+  "short_name": "FJ-Tech",
   "description": "Trouvez des professionnels vérifiés pour vos travaux et dépannages, partout au Cameroun.",
   "start_url": "/",
   "scope": "/",
@@ -11,13 +11,13 @@
   "background_color": "#0B1A36",
   "icons": [
     {
-      "src": "/pwa-192x192.png",
-      "sizes": "192x192",
+      "src": "/favicon-96x96.png",
+      "sizes": "96x96",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/pwa-512x512.png",
+      "src": "/icon-512x512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"

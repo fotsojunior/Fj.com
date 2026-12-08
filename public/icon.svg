@@ -1,25 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="fjGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="fjBg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#2563EB" />
-      <stop offset="100%" stop-color="#0F2145" />
+      <stop offset="100%" stop-color="#0B1A36" />
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#fjGrad)" />
-  <circle cx="256" cy="256" r="184" fill="#FFFFFF" fill-opacity="0.08" />
-  <path
-    d="M174 226c0-45.3 36.7-82 82-82s82 36.7 82 82v14H174v-14z"
-    fill="#FBBF24"
-  />
-  <rect x="236" y="130" width="40" height="34" rx="10" fill="#FDE68A" />
-  <rect x="150" y="236" width="212" height="24" rx="12" fill="#F59E0B" />
+  <rect width="512" height="512" fill="url(#fjBg)" />
+  <circle cx="256" cy="256" r="214" fill="#0B1A36" fill-opacity="0.34" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="3" />
+  <path d="M156 198c0-68 44-110 100-110s100 42 100 110z" fill="#FBBF24" />
+  <rect x="235" y="72" width="42" height="60" rx="12" fill="#FDE68A" />
+  <rect x="241" y="77" width="30" height="50" rx="8" fill="#FBBF24" />
+  <rect x="123" y="189" width="266" height="32" rx="16" fill="#F97316" />
+  <rect x="171" y="241" width="170" height="7" rx="3.5" fill="#F97316" />
   <text
     x="256"
-    y="356"
+    y="388"
     text-anchor="middle"
     font-family="Arial, Helvetica, sans-serif"
     font-weight="900"
-    font-size="112"
+    font-size="140"
     letter-spacing="4"
     fill="#FFFFFF"
   >FJ</text>
