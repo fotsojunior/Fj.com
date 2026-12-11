@@ -1,6 +1,7 @@
 import {
   authenticateSupabaseRequest,
   isSafePushEndpoint,
+  isValidAnonymousDeviceId,
   parseJsonBody,
   sendJson,
   upsertUserPushSubscription,
@@ -18,18 +19,23 @@ export default async function handler(
       return;
     }
 
-    const auth = await authenticateSupabaseRequest(req);
-    if (!auth) {
-      sendJson(res, 401, { error: 'Session invalide ou expirée.' });
-      return;
-    }
-
     const body = (await parseJsonBody(req)) as {
+      deviceId?: unknown;
       subscription?: {
         endpoint?: unknown;
         keys?: { p256dh?: unknown; auth?: unknown };
       };
     };
+
+    const auth = await authenticateSupabaseRequest(req);
+    const anonymousDeviceId = isValidAnonymousDeviceId(body.deviceId) ? body.deviceId.trim() : '';
+    const ownerId = auth?.uid || anonymousDeviceId;
+
+    if (!ownerId) {
+      sendJson(res, 401, { error: 'Session ou identifiant appareil requis.' });
+      return;
+    }
+
     const sub = body.subscription;
     const endpoint = typeof sub?.endpoint === 'string' ? sub.endpoint.trim() : '';
     const p256dh = typeof sub?.keys?.p256dh === 'string' ? sub.keys.p256dh.trim() : '';
@@ -47,16 +53,16 @@ export default async function handler(
     }
 
     const result = await upsertUserPushSubscription(
-      auth.uid,
+      ownerId,
       { endpoint, p256dh, auth: authKey },
-      auth.token
+      auth?.token
     );
     if (!result.ok) {
       sendJson(res, 503, { error: result.error || 'Enregistrement impossible.' });
       return;
     }
 
-    sendJson(res, 200, { ok: true });
+    sendJson(res, 200, { ok: true, mode: auth ? 'authenticated' : 'device' });
   } catch (err) {
     console.error('push subscribe error:', err);
     sendJson(res, 500, { error: "Impossible d'enregistrer cet appareil pour les notifications." });

@@ -138,6 +138,7 @@ import {
   dispatchBackgroundPushNotification,
   ensureWebPushSubscribed,
   isNotificationPermissionSupported,
+  recordAppVisitAndScheduleReengagement,
   requestSystemNotificationPermission,
   showLocalSystemNotification,
 } from './lib/pushNotifications';
@@ -3404,10 +3405,18 @@ export default function App() {
     void markAllSupabaseNotificationsRead(matchingUnread.map((n) => n.id)).catch(() => {});
   }, [currentUser, chatTarget, notifications]);
 
-  // Automatic notification permission request right on app open (with seamless user-gesture fallback for Safari/Firefox)
+  // Automatic notification authorization + push subscription + visit tracking right on app entry
   useEffect(() => {
+    void recordAppVisitAndScheduleReengagement(currentUserRef.current).catch(() => {});
+
     if (!isNotificationPermissionSupported()) return;
-    if (Notification.permission !== 'default') return;
+
+    if (Notification.permission === 'granted') {
+      void ensureWebPushSubscribed(currentUserRef.current, false).catch(() => {});
+      return;
+    }
+
+    if (Notification.permission === 'denied') return;
 
     try {
       if (sessionStorage.getItem(AUTO_NOTIF_PROMPT_SESSION_KEY) === '1') {
@@ -3429,8 +3438,9 @@ export default function App() {
     };
 
     const syncIfGranted = (perm: string) => {
-      if (perm === 'granted' && currentUserRef.current) {
+      if (perm === 'granted') {
         void ensureWebPushSubscribed(currentUserRef.current, false).catch(() => {});
+        void recordAppVisitAndScheduleReengagement(currentUserRef.current, true).catch(() => {});
       }
     };
 
@@ -3447,11 +3457,13 @@ export default function App() {
           .catch(() => {});
       };
 
+      window.addEventListener('pointerdown', handleFirstGesture, { capture: true, once: true, passive: true });
       window.addEventListener('click', handleFirstGesture, { capture: true, once: true });
       window.addEventListener('touchend', handleFirstGesture, { capture: true, once: true, passive: true });
       window.addEventListener('keydown', handleFirstGesture, { capture: true, once: true });
 
       cleanupListeners = () => {
+        window.removeEventListener('pointerdown', handleFirstGesture, true);
         window.removeEventListener('click', handleFirstGesture, true);
         window.removeEventListener('touchend', handleFirstGesture, true);
         window.removeEventListener('keydown', handleFirstGesture, true);
@@ -3489,11 +3501,11 @@ export default function App() {
     };
   }, []);
 
-  // Automatic silent system notification registration once authenticated & deep link handling
+  // Automatic silent system notification registration (visitors + authenticated users) & deep link handling
   useEffect(() => {
-    if (!authReady || !currentUser) return;
+    if (!authReady) return;
 
-    if (pendingDeepLinkChatRef.current) {
+    if (currentUser && pendingDeepLinkChatRef.current) {
       const pending = pendingDeepLinkChatRef.current;
       pendingDeepLinkChatRef.current = null;
       if (pending.uid !== currentUser.uid) {
@@ -3503,6 +3515,8 @@ export default function App() {
         });
       }
     }
+
+    void recordAppVisitAndScheduleReengagement(currentUser).catch(() => {});
 
     if (!isNotificationPermissionSupported()) return;
 
@@ -3556,6 +3570,10 @@ export default function App() {
       if (notif.type === 'follow') {
         setAccountSubTab('community');
         setActiveTab('compte');
+        return;
+      }
+      if (notif.type === 'reengagement') {
+        setActiveTab('accueil');
         return;
       }
       setAccountSubTab('requests');

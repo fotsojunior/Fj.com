@@ -16,11 +16,38 @@ export interface ServerlessResponse {
 }
 
 export interface StoredPushSubRow {
+  user_id?: string;
   endpoint: string;
   p256dh: string;
   auth: string;
+  last_visit_at?: string;
+  retention_sent_count?: number;
+  last_retention_sent_at?: string | null;
+  retention_active?: boolean;
   updated_at?: string;
 }
+
+export const REENGAGEMENT_MAX_DAYS = 4; // Au moins 3 jours (J+1, J+2, J+3, J+4)
+export const REENGAGEMENT_INTERVAL_MS = 20 * 60 * 60 * 1000; // 1 notification/jour max
+
+export const REENGAGEMENT_MESSAGES: Array<{ title: string; body: string }> = [
+  {
+    title: 'FJ-Tech Cameroun · Des techniciens près de chez vous',
+    body: 'Revenez sur fj-tech.cc : plombiers, électriciens, frigoristes et statuts du jour vous attendent sur https://www.fj-tech.cc',
+  },
+  {
+    title: 'FJ-Tech Cameroun · Nouveautés & quincaillerie',
+    body: 'Découvrez les nouveaux chantiers publiés et les offres en FCFA près de chez vous sur https://www.fj-tech.cc',
+  },
+  {
+    title: 'FJ-Tech Cameroun · Votre dépannage en 1 clic',
+    body: 'Besoin d’un pro vérifié aujourd’hui ? Contactez un technicien disponible en 1 clic sur https://www.fj-tech.cc',
+  },
+  {
+    title: 'FJ-Tech Cameroun · Restez connecté aux pros',
+    body: 'Consultez les derniers statuts 24 h et vidéos de chantiers sur https://www.fj-tech.cc',
+  },
+];
 
 export const SUPABASE_URL = (
   process.env.VITE_SUPABASE_URL ||
@@ -48,6 +75,7 @@ export const ALLOWED_PUSH_TYPES = new Set([
   'review',
   'order',
   'quote',
+  'reengagement',
 ]);
 
 const TRUSTED_PUSH_EXACT_HOSTS = new Set([
@@ -249,6 +277,14 @@ export function sanitizeNotificationPath(rawUrl: unknown): string {
   if (typeof rawUrl !== 'string') return '/';
   const cleaned = stripControlChars(rawUrl, 240);
   if (
+    cleaned === 'https://www.fj-tech.cc' ||
+    cleaned === 'https://www.fj-tech.cc/' ||
+    cleaned === 'https://fj-tech.cc' ||
+    cleaned === 'https://fj-tech.cc/'
+  ) {
+    return 'https://www.fj-tech.cc/';
+  }
+  if (
     !cleaned.startsWith('/') ||
     cleaned.startsWith('//') ||
     cleaned.startsWith('/api/') ||
@@ -258,6 +294,10 @@ export function sanitizeNotificationPath(rawUrl: unknown): string {
     return '/';
   }
   return cleaned;
+}
+
+export function isValidAnonymousDeviceId(raw: unknown): raw is string {
+  return typeof raw === 'string' && /^dev_[a-zA-Z0-9_-]{12,64}$/.test(raw.trim());
 }
 
 function getSupabaseRestHeaders(userToken?: string): Record<string, string> {
@@ -354,24 +394,47 @@ export async function listUserPushSubscriptions(
 export async function upsertUserPushSubscription(
   userId: string,
   sub: { endpoint: string; p256dh: string; auth: string },
-  userToken: string
+  userToken?: string
 ): Promise<{ ok: boolean; error?: string }> {
+  if (!SUPABASE_SERVICE_ROLE_KEY && !userToken) {
+    return { ok: true };
+  }
   try {
+    const nowIso = new Date().toISOString();
     const url = `${SUPABASE_URL}/rest/v1/push_subscriptions?on_conflict=endpoint`;
-    const resp = await fetch(url, {
+    const basePayload = {
+      user_id: userId,
+      endpoint: sub.endpoint,
+      p256dh: sub.p256dh,
+      auth: sub.auth,
+      updated_at: nowIso,
+    };
+
+    let resp = await fetch(url, {
       method: 'POST',
       headers: {
         ...getSupabaseRestHeaders(userToken),
         Prefer: 'resolution=merge-duplicates,return=minimal',
       },
       body: JSON.stringify({
-        user_id: userId,
-        endpoint: sub.endpoint,
-        p256dh: sub.p256dh,
-        auth: sub.auth,
-        updated_at: new Date().toISOString(),
+        ...basePayload,
+        last_visit_at: nowIso,
+        retention_active: true,
       }),
     });
+
+    if (!resp.ok) {
+      // Fallback if re-engagement columns haven't been added to Supabase yet
+      resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          ...getSupabaseRestHeaders(userToken),
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify(basePayload),
+      });
+    }
+
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
       return {
@@ -386,6 +449,124 @@ export async function upsertUserPushSubscription(
   } catch {
     return { ok: false, error: 'Erreur réseau lors de l’enregistrement push.' };
   }
+}
+
+export async function recordPushVisit(
+  userId: string,
+  endpoint?: string,
+  userToken?: string
+): Promise<void> {
+  if (!SUPABASE_SERVICE_ROLE_KEY && !userToken) return;
+  try {
+    const nowIso = new Date().toISOString();
+    const filter = endpoint
+      ? `user_id=eq.${encodeURIComponent(userId)}&endpoint=eq.${encodeURIComponent(endpoint)}`
+      : `user_id=eq.${encodeURIComponent(userId)}`;
+    await fetch(`${SUPABASE_URL}/rest/v1/push_subscriptions?${filter}`, {
+      method: 'PATCH',
+      headers: getSupabaseRestHeaders(userToken),
+      body: JSON.stringify({
+        last_visit_at: nowIso,
+        retention_active: true,
+        updated_at: nowIso,
+      }),
+    });
+  } catch {
+    // Non-fatal visit update
+  }
+}
+
+export async function runDailyReengagementBroadcast(): Promise<{
+  checked: number;
+  sent: number;
+  pruned: number;
+}> {
+  if (!SUPABASE_SERVICE_ROLE_KEY || !getVapidConfig()) {
+    return { checked: 0, sent: 0, pruned: 0 };
+  }
+
+  const nowMs = Date.now();
+  const cutoffIso = new Date(nowMs - REENGAGEMENT_INTERVAL_MS).toISOString();
+  const url =
+    `${SUPABASE_URL}/rest/v1/push_subscriptions` +
+    `?retention_active=eq.true` +
+    `&retention_sent_count=lt.${REENGAGEMENT_MAX_DAYS}` +
+    `&last_visit_at=lte.${encodeURIComponent(cutoffIso)}` +
+    `&select=user_id,endpoint,p256dh,auth,last_visit_at,retention_sent_count,last_retention_sent_at` +
+    `&order=last_visit_at.asc&limit=250`;
+
+  const resp = await fetch(url, { headers: getSupabaseRestHeaders() });
+  if (!resp.ok) {
+    return { checked: 0, sent: 0, pruned: 0 };
+  }
+
+  const rows = (await resp.json()) as StoredPushSubRow[];
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { checked: 0, sent: 0, pruned: 0 };
+  }
+
+  const dueRows = rows.filter((row) => {
+    if (!isSafePushEndpoint(row.endpoint)) return false;
+    const lastSentMs = row.last_retention_sent_at ? Date.parse(row.last_retention_sent_at) : 0;
+    if (lastSentMs && nowMs - lastSentMs < REENGAGEMENT_INTERVAL_MS) {
+      return false;
+    }
+    return true;
+  });
+
+  let sent = 0;
+  let pruned = 0;
+  const cfg = getVapidConfig()!;
+  const webpushMod = await import('web-push');
+  const wp = (webpushMod as unknown as { default?: typeof webpushMod }).default ?? webpushMod;
+  wp.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
+
+  for (const row of dueRows) {
+    const dayIndex = Math.max(0, Number(row.retention_sent_count || 0));
+    const msg = REENGAGEMENT_MESSAGES[dayIndex % REENGAGEMENT_MESSAGES.length];
+    const nextCount = dayIndex + 1;
+
+    try {
+      await wp.sendNotification(
+        {
+          endpoint: row.endpoint,
+          keys: { p256dh: row.p256dh, auth: row.auth },
+        },
+        JSON.stringify({
+          type: 'reengagement',
+          title: msg.title,
+          body: msg.body,
+          url: 'https://www.fj-tech.cc/',
+          tag: `fj-reengagement-day-${nextCount}`,
+          forceShow: true,
+        }),
+        { TTL: 86_400, urgency: 'normal' }
+      );
+      sent += 1;
+      await fetch(
+        `${SUPABASE_URL}/rest/v1/push_subscriptions?endpoint=eq.${encodeURIComponent(row.endpoint)}`,
+        {
+          method: 'PATCH',
+          headers: getSupabaseRestHeaders(),
+          body: JSON.stringify({
+            retention_sent_count: nextCount,
+            last_retention_sent_at: new Date().toISOString(),
+            retention_active: nextCount < REENGAGEMENT_MAX_DAYS,
+          }),
+        }
+      ).catch(() => {});
+    } catch (err) {
+      const statusCode = (err as { statusCode?: number } | null)?.statusCode;
+      if (statusCode === 404 || statusCode === 410) {
+        pruned += 1;
+        if (row.user_id) {
+          await deleteUserPushSubscription(row.user_id, row.endpoint);
+        }
+      }
+    }
+  }
+
+  return { checked: dueRows.length, sent, pruned };
 }
 
 export async function deleteUserPushSubscription(

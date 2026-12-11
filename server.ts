@@ -111,14 +111,47 @@ interface StoredPushSubscription {
     auth: string;
   };
   updatedAt: number;
+  lastVisitAt?: number;
+  retentionSentCount?: number;
+  lastRetentionSentAt?: number | null;
+  retentionActive?: boolean;
 }
 
 const MAX_PUSH_SUBSCRIPTIONS_PER_USER = 10;
+const REENGAGEMENT_MAX_DAYS = 4;
+const REENGAGEMENT_INTERVAL_MS = 20 * 60 * 60 * 1000;
+const REENGAGEMENT_MESSAGES: Array<{ title: string; body: string }> = [
+  {
+    title: 'FJ-Tech Cameroun · Des techniciens près de chez vous',
+    body: 'Revenez sur fj-tech.cc : plombiers, électriciens, frigoristes et statuts du jour vous attendent sur https://www.fj-tech.cc',
+  },
+  {
+    title: 'FJ-Tech Cameroun · Nouveautés & quincaillerie',
+    body: 'Découvrez les nouveaux chantiers publiés et les offres en FCFA près de chez vous sur https://www.fj-tech.cc',
+  },
+  {
+    title: 'FJ-Tech Cameroun · Votre dépannage en 1 clic',
+    body: 'Besoin d’un pro vérifié aujourd’hui ? Contactez un technicien disponible en 1 clic sur https://www.fj-tech.cc',
+  },
+  {
+    title: 'FJ-Tech Cameroun · Restez connecté aux pros',
+    body: 'Consultez les derniers statuts 24 h et vidéos de chantiers sur https://www.fj-tech.cc',
+  },
+];
 const ALLOWED_PUSH_TYPES = new Set([
   'message',
   'service_request',
   'service_response',
   'video_comment',
+  'follow',
+  'publication',
+  'statut',
+  'comment',
+  'like',
+  'review',
+  'order',
+  'quote',
+  'reengagement',
 ]);
 let vapidPublicKey = '';
 const pushSubscriptionsByUid = new Map<string, StoredPushSubscription[]>();
@@ -254,9 +287,39 @@ function isSafePushEndpoint(rawUrl: string): boolean {
   }
 }
 
+function isValidAnonymousDeviceId(raw: unknown): raw is string {
+  return typeof raw === 'string' && /^dev_[a-zA-Z0-9_-]{12,64}$/.test(raw.trim());
+}
+
+async function resolveOptionalPushOwner(
+  req: AuthenticatedRequest,
+  deviceIdRaw: unknown
+): Promise<{ ownerId: string; mode: 'authenticated' | 'device' } | null> {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (token) {
+    const verified = await verifySupabaseAccessToken(token);
+    if (verified) {
+      return { ownerId: verified.uid, mode: 'authenticated' };
+    }
+  }
+  if (isValidAnonymousDeviceId(deviceIdRaw)) {
+    return { ownerId: deviceIdRaw.trim(), mode: 'device' };
+  }
+  return null;
+}
+
 function sanitizeNotificationPath(rawUrl: unknown): string {
   if (typeof rawUrl !== 'string') return '/';
   const cleaned = stripControlChars(rawUrl, 240);
+  if (
+    cleaned === 'https://www.fj-tech.cc' ||
+    cleaned === 'https://www.fj-tech.cc/' ||
+    cleaned === 'https://fj-tech.cc' ||
+    cleaned === 'https://fj-tech.cc/'
+  ) {
+    return 'https://www.fj-tech.cc/';
+  }
   if (
     !cleaned.startsWith('/') ||
     cleaned.startsWith('//') ||
@@ -358,6 +421,91 @@ async function deliverPushToUser(
   }
 
   return { sent, pruned: expiredEndpoints.size };
+}
+
+async function runServerDailyReengagement(): Promise<{
+  checked: number;
+  sent: number;
+  pruned: number;
+}> {
+  if (!vapidPublicKey || pushSubscriptionsByUid.size === 0) {
+    return { checked: 0, sent: 0, pruned: 0 };
+  }
+
+  const nowMs = Date.now();
+  let checked = 0;
+  let sent = 0;
+  let pruned = 0;
+  let dirty = false;
+
+  for (const [uid, subs] of Array.from(pushSubscriptionsByUid.entries())) {
+    const remaining: StoredPushSubscription[] = [];
+
+    for (const sub of subs) {
+      const sentCount = Math.max(0, Number(sub.retentionSentCount || 0));
+      const lastVisitAt = Number(sub.lastVisitAt || sub.updatedAt || nowMs);
+      const lastRetentionSentAt = Number(sub.lastRetentionSentAt || 0);
+      const active = sub.retentionActive !== false;
+
+      const isDue =
+        active &&
+        sentCount < REENGAGEMENT_MAX_DAYS &&
+        nowMs - lastVisitAt >= REENGAGEMENT_INTERVAL_MS &&
+        (!lastRetentionSentAt || nowMs - lastRetentionSentAt >= REENGAGEMENT_INTERVAL_MS);
+
+      if (!isDue) {
+        remaining.push(sub);
+        continue;
+      }
+
+      checked += 1;
+      const msg = REENGAGEMENT_MESSAGES[sentCount % REENGAGEMENT_MESSAGES.length];
+      const nextCount = sentCount + 1;
+
+      try {
+        await webpush.sendNotification(
+          { endpoint: sub.endpoint, keys: sub.keys },
+          JSON.stringify({
+            type: 'reengagement',
+            title: msg.title,
+            body: msg.body,
+            url: 'https://www.fj-tech.cc/',
+            tag: `fj-reengagement-day-${nextCount}`,
+            forceShow: true,
+          }),
+          { TTL: 86_400, urgency: 'normal' }
+        );
+        sent += 1;
+        dirty = true;
+        remaining.push({
+          ...sub,
+          retentionSentCount: nextCount,
+          lastRetentionSentAt: nowMs,
+          retentionActive: nextCount < REENGAGEMENT_MAX_DAYS,
+        });
+      } catch (err) {
+        const statusCode = (err as { statusCode?: number } | null)?.statusCode;
+        if (statusCode === 404 || statusCode === 410) {
+          pruned += 1;
+          dirty = true;
+        } else {
+          remaining.push(sub);
+        }
+      }
+    }
+
+    if (remaining.length > 0) {
+      pushSubscriptionsByUid.set(uid, remaining);
+    } else {
+      pushSubscriptionsByUid.delete(uid);
+    }
+  }
+
+  if (dirty) {
+    await persistPushSubscriptions();
+  }
+
+  return { checked, sent, pruned };
 }
 
 async function startServer() {
@@ -505,15 +653,22 @@ async function startServer() {
 
   app.post(
     '/api/push/subscribe',
-    requireAppAuth,
     express.json({ limit: '16kb' }),
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
       const body = (req.body || {}) as {
+        deviceId?: unknown;
         subscription?: {
           endpoint?: unknown;
           keys?: { p256dh?: unknown; auth?: unknown };
         };
       };
+
+      const owner = await resolveOptionalPushOwner(req, body.deviceId);
+      if (!owner) {
+        res.status(401).json({ error: 'Session ou identifiant appareil requis.' });
+        return;
+      }
+
       const sub = body.subscription;
       const endpoint = typeof sub?.endpoint === 'string' ? sub.endpoint.trim() : '';
       const p256dh = typeof sub?.keys?.p256dh === 'string' ? sub.keys.p256dh.trim() : '';
@@ -530,19 +685,105 @@ async function startServer() {
         return;
       }
 
-      const uid = req.authUid!;
-      const existing = pushSubscriptionsByUid.get(uid) || [];
+      const now = Date.now();
+      let previousRetention: Partial<StoredPushSubscription> | undefined;
+      for (const [existingOwner, list] of Array.from(pushSubscriptionsByUid.entries())) {
+        const match = list.find((item) => item.endpoint === endpoint);
+        if (match) {
+          previousRetention = match;
+          if (existingOwner !== owner.ownerId) {
+            const without = list.filter((item) => item.endpoint !== endpoint);
+            if (without.length > 0) {
+              pushSubscriptionsByUid.set(existingOwner, without);
+            } else {
+              pushSubscriptionsByUid.delete(existingOwner);
+            }
+          }
+        }
+      }
+
+      const existing = pushSubscriptionsByUid.get(owner.ownerId) || [];
       const filtered = existing.filter((item) => item.endpoint !== endpoint);
+      const sentCount = Math.max(0, Number(previousRetention?.retentionSentCount || 0));
       filtered.push({
         endpoint,
         keys: { p256dh, auth },
-        updatedAt: Date.now(),
+        updatedAt: now,
+        lastVisitAt: now,
+        retentionSentCount: sentCount,
+        lastRetentionSentAt: previousRetention?.lastRetentionSentAt ?? null,
+        retentionActive: sentCount < REENGAGEMENT_MAX_DAYS,
       });
       const bounded = filtered.slice(-MAX_PUSH_SUBSCRIPTIONS_PER_USER);
-      pushSubscriptionsByUid.set(uid, bounded);
+      pushSubscriptionsByUid.set(owner.ownerId, bounded);
       await persistPushSubscriptions();
 
-      res.status(200).json({ ok: true, deviceCount: bounded.length });
+      res.status(200).json({ ok: true, mode: owner.mode, deviceCount: bounded.length });
+    })
+  );
+
+  app.post(
+    '/api/push/visit',
+    express.json({ limit: '8kb' }),
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      const body = (req.body || {}) as {
+        deviceId?: unknown;
+        endpoint?: unknown;
+      };
+      const owner = await resolveOptionalPushOwner(req, body.deviceId);
+      if (!owner) {
+        res.status(400).json({ error: 'Identifiant requis.' });
+        return;
+      }
+
+      const rawEndpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+      const safeEndpoint = rawEndpoint && isSafePushEndpoint(rawEndpoint) ? rawEndpoint : '';
+      const subs = pushSubscriptionsByUid.get(owner.ownerId) || [];
+      if (subs.length > 0) {
+        const now = Date.now();
+        const updated = subs.map((item) => {
+          if (safeEndpoint && item.endpoint !== safeEndpoint) return item;
+          const prevCount = Math.max(0, Number(item.retentionSentCount || 0));
+          const prevSentAt = Number(item.lastRetentionSentAt || 0);
+          const restartCycle =
+            prevCount >= REENGAGEMENT_MAX_DAYS &&
+            (!prevSentAt || now - prevSentAt >= REENGAGEMENT_INTERVAL_MS);
+          return {
+            ...item,
+            updatedAt: now,
+            lastVisitAt: now,
+            retentionSentCount: restartCycle ? 0 : prevCount,
+            retentionActive: true,
+          };
+        });
+        pushSubscriptionsByUid.set(owner.ownerId, updated);
+        await persistPushSubscriptions();
+      }
+      res.status(200).json({ ok: true });
+    })
+  );
+
+  app.all(
+    '/api/push/reengagement',
+    asyncHandler(async (req: Request, res: Response) => {
+      if (req.method !== 'GET' && req.method !== 'POST') {
+        res.status(405).json({ error: 'Méthode non autorisée.' });
+        return;
+      }
+      const cronSecret = (process.env.CRON_SECRET || '').trim();
+      const authHeader = req.headers.authorization || '';
+      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const clientIp = String(req.ip || req.socket.remoteAddress || '').toLowerCase();
+      const isLoopback =
+        clientIp === '127.0.0.1' || clientIp === '::1' || clientIp === '::ffff:127.0.0.1';
+
+      if (cronSecret ? bearer !== cronSecret : !isLoopback) {
+        res.status(401).json({ error: 'Accès non autorisé.' });
+        return;
+      }
+
+      const summary = await runServerDailyReengagement();
+      res.status(200).json({ ok: true, ...summary });
     })
   );
 
@@ -754,6 +995,17 @@ async function startServer() {
   httpServer.keepAliveTimeout = 65_000;
   httpServer.headersTimeout = 66_000;
   httpServer.requestTimeout = 0;
+
+  // Daily re-engagement scheduler for persistent Node runtime (at most 1 notification/day for 4 days)
+  const initialReengagementTimer = setTimeout(() => {
+    void runServerDailyReengagement().catch(() => {});
+  }, 60_000);
+  initialReengagementTimer.unref();
+
+  const hourlyReengagementTimer = setInterval(() => {
+    void runServerDailyReengagement().catch(() => {});
+  }, 60 * 60 * 1000);
+  hourlyReengagementTimer.unref();
 }
 
 startServer().catch((err) => {

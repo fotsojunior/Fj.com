@@ -3,6 +3,23 @@ import { registerAppServiceWorker } from './serviceWorker';
 
 export type WebPushPermission = NotificationPermission | 'unsupported';
 
+const PUSH_DEVICE_ID_KEY = 'fj_push_device_id_v1';
+const REENGAGEMENT_LOCAL_KEY = 'fj_reengagement_state_v1';
+const REENGAGEMENT_VISIT_PING_KEY = 'fj_reengagement_visit_ping_v1';
+const REENGAGEMENT_DB_NAME = 'fj_reengagement_db';
+const REENGAGEMENT_DB_VERSION = 1;
+const REENGAGEMENT_STORE = 'state';
+const REENGAGEMENT_KEY = 'daily';
+const REENGAGEMENT_MAX_DAYS = 4;
+const REENGAGEMENT_INTERVAL_MS = 20 * 60 * 60 * 1000;
+const VISIT_PING_MIN_INTERVAL_MS = 10 * 60 * 1000;
+
+interface ReengagementLocalState {
+  lastVisitAt: number;
+  sentCount: number;
+  lastSentAt: number;
+}
+
 export interface PushDispatchPayload {
   recipientUid: string;
   type:
@@ -32,6 +49,181 @@ export interface WebPushEnableResult {
   subscribed: boolean;
   mode?: 'web-push' | 'realtime-local';
   reason?: string;
+}
+
+export function getOrCreatePushDeviceId(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const existing = localStorage.getItem(PUSH_DEVICE_ID_KEY) || '';
+    if (/^dev_[a-zA-Z0-9_-]{12,64}$/.test(existing)) {
+      return existing;
+    }
+    const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-';
+    const bytes = new Uint8Array(24);
+    if (window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i += 1) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    let id = 'dev_';
+    for (let i = 0; i < bytes.length; i += 1) {
+      id += alphabet[bytes[i] % alphabet.length];
+    }
+    localStorage.setItem(PUSH_DEVICE_ID_KEY, id);
+    return id;
+  } catch {
+    return '';
+  }
+}
+
+function readLocalReengagementState(): ReengagementLocalState | null {
+  try {
+    const raw = localStorage.getItem(REENGAGEMENT_LOCAL_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ReengagementLocalState>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      lastVisitAt: Number(parsed.lastVisitAt || 0),
+      sentCount: Math.max(0, Number(parsed.sentCount || 0)),
+      lastSentAt: Number(parsed.lastSentAt || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalReengagementState(state: ReengagementLocalState): void {
+  try {
+    localStorage.setItem(REENGAGEMENT_LOCAL_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function syncReengagementStateToDbAndSw(state: ReengagementLocalState): Promise<void> {
+  if (typeof window !== 'undefined' && 'indexedDB' in window) {
+    await new Promise<void>((resolve) => {
+      try {
+        const req = window.indexedDB.open(REENGAGEMENT_DB_NAME, REENGAGEMENT_DB_VERSION);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(REENGAGEMENT_STORE)) {
+            db.createObjectStore(REENGAGEMENT_STORE);
+          }
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(REENGAGEMENT_STORE)) {
+            resolve();
+            return;
+          }
+          const tx = db.transaction(REENGAGEMENT_STORE, 'readwrite');
+          tx.objectStore(REENGAGEMENT_STORE).put(state, REENGAGEMENT_KEY);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        };
+        req.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await registerAppServiceWorker();
+      const target = reg?.active || navigator.serviceWorker.controller;
+      target?.postMessage({ type: 'UPDATE_REENGAGEMENT_VISIT', state });
+      const periodicSync = (reg as (ServiceWorkerRegistration & {
+        periodicSync?: {
+          register: (tag: string, options?: { minInterval?: number }) => Promise<void>;
+        };
+      }) | null)?.periodicSync;
+      if (periodicSync && typeof periodicSync.register === 'function') {
+        await periodicSync
+          .register('fj-daily-reengagement', { minInterval: 24 * 60 * 60 * 1000 })
+          .catch(() => {});
+      }
+    }
+  } catch {
+    // periodicSync is progressive enhancement only
+  }
+}
+
+export async function recordAppVisitAndScheduleReengagement(
+  user: User | null,
+  forcePing = false
+): Promise<void> {
+  if (typeof window === 'undefined') return;
+  const now = Date.now();
+  const prev = readLocalReengagementState();
+  const prevCount = prev?.sentCount ?? 0;
+  const prevSentAt = prev?.lastSentAt ?? 0;
+  const restartCycle =
+    prevCount >= REENGAGEMENT_MAX_DAYS &&
+    (!prevSentAt || now - prevSentAt >= REENGAGEMENT_INTERVAL_MS);
+
+  const nextState: ReengagementLocalState = {
+    lastVisitAt: now,
+    sentCount: restartCycle ? 0 : prevCount,
+    lastSentAt: prevSentAt,
+  };
+
+  writeLocalReengagementState(nextState);
+  await syncReengagementStateToDbAndSw(nextState);
+
+  let shouldPing = forcePing;
+  if (!shouldPing) {
+    try {
+      const lastPing = Number(localStorage.getItem(REENGAGEMENT_VISIT_PING_KEY) || '0');
+      shouldPing = !lastPing || now - lastPing >= VISIT_PING_MIN_INTERVAL_MS;
+    } catch {
+      shouldPing = true;
+    }
+  }
+  if (!shouldPing) return;
+
+  const deviceId = getOrCreatePushDeviceId();
+  if (!user && !deviceId) return;
+
+  try {
+    let endpoint = '';
+    if (isWebPushSupported() && Notification.permission === 'granted') {
+      const reg = await registerAppServiceWorker();
+      const sub = await reg?.pushManager.getSubscription();
+      endpoint = sub?.endpoint || '';
+    }
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (user) {
+      const idToken = await user.getIdToken();
+      if (idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+    }
+
+    const resp = await fetch('/api/push/visit', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        deviceId,
+        endpoint: endpoint || undefined,
+      }),
+    });
+    if (resp.ok) {
+      try {
+        localStorage.setItem(REENGAGEMENT_VISIT_PING_KEY, String(now));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  } catch {
+    // Visit sync is best-effort
+  }
 }
 
 export async function showLocalSystemNotification(params: {
@@ -181,7 +373,7 @@ export async function isBrowserPushSubscribed(): Promise<boolean> {
 }
 
 export async function ensureWebPushSubscribed(
-  user: User,
+  user: User | null,
   requestPermission: boolean
 ): Promise<WebPushEnableResult> {
   if (!isNotificationPermissionSupported()) {
@@ -218,6 +410,7 @@ export async function ensureWebPushSubscribed(
   }
 
   if (!isWebPushSupported()) {
+    await recordAppVisitAndScheduleReengagement(user).catch(() => {});
     return {
       ok: true,
       permission: 'granted',
@@ -229,6 +422,7 @@ export async function ensureWebPushSubscribed(
 
   const reg = await registerAppServiceWorker();
   if (!reg) {
+    await recordAppVisitAndScheduleReengagement(user).catch(() => {});
     return {
       ok: true,
       permission: 'granted',
@@ -267,20 +461,32 @@ export async function ensureWebPushSubscribed(
       });
     }
 
-    const idToken = await user.getIdToken();
+    const deviceId = getOrCreatePushDeviceId();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (user) {
+      const idToken = await user.getIdToken();
+      if (idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+    }
+
     const subResp = await fetch('/api/push/subscribe', {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ subscription: subscription.toJSON() }),
+      headers,
+      body: JSON.stringify({
+        deviceId,
+        subscription: subscription.toJSON(),
+      }),
     });
 
     if (!subResp.ok) {
       const errBody = (await subResp.json().catch(() => ({}))) as { error?: string };
       throw new Error(errBody.error || "Impossible d'enregistrer cet appareil pour les notifications.");
     }
+
+    await recordAppVisitAndScheduleReengagement(user, true).catch(() => {});
 
     return {
       ok: true,
@@ -289,6 +495,7 @@ export async function ensureWebPushSubscribed(
       mode: 'web-push',
     };
   } catch {
+    await recordAppVisitAndScheduleReengagement(user).catch(() => {});
     // Graceful fallback: browser system notifications work automatically via Supabase Realtime
     return {
       ok: true,
@@ -366,7 +573,7 @@ export function dispatchBackgroundPushNotification(
         body: JSON.stringify(payload),
       });
     } catch {
-      // Background push delivery is best-effort and must never block Firestore writes
+      // Background push delivery is best-effort and must never block writes
     }
   })();
 }
