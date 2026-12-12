@@ -3616,26 +3616,26 @@ export default function App() {
     <div className="min-h-screen overflow-x-hidden bg-slate-50 text-slate-900 dark:bg-gradient-to-b dark:from-[#0B1A36] dark:via-[#0F2043] dark:to-[#09152C] dark:text-white pb-24 md:pb-12 transition-colors duration-200">
       {/* Top Bar */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B1A36]/95 backdrop-blur-md border-b border-slate-200 dark:border-white/10 transition-colors">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-8">
+        <div className="max-w-6xl mx-auto px-2.5 sm:px-4 lg:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4 lg:gap-6">
           {/* Brand */}
           <button
             type="button"
             onClick={() => setActiveTab('accueil')}
-            className="flex items-center gap-3 text-left shrink-0 cursor-pointer"
+            className="flex items-center gap-2 sm:gap-3 text-left shrink-0 cursor-pointer"
           >
-            <div className="w-10 h-10 rounded-xl bg-[#2563EB] flex items-center justify-center shadow-md shadow-blue-600/30">
-              <HardHat className="w-5 h-5 text-white" />
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#2563EB] flex items-center justify-center shadow-md shadow-blue-600/30">
+              <HardHat className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
             </div>
             <div>
-              <p className="font-display text-base font-extrabold leading-none text-slate-900 dark:text-white">FJ</p>
-              <p className="text-[11px] font-bold tracking-wider text-blue-600 dark:text-[#4F9CF9] uppercase mt-0.5">
+              <p className="font-display text-sm sm:text-base font-extrabold leading-none text-slate-900 dark:text-white">FJ</p>
+              <p className="text-[10px] sm:text-[11px] font-bold tracking-wider text-blue-600 dark:text-[#4F9CF9] uppercase mt-0.5">
                 CAMEROUN
               </p>
             </div>
           </button>
 
           {/* Desktop Navigation */}
-          <nav aria-label="Navigation principale" className="hidden md:flex items-center gap-6">
+          <nav aria-label="Navigation principale" className="hidden md:flex items-center gap-3 lg:gap-5">
             {navItems.map((item) => {
               const isActive = routeView.kind === 'tab' && activeTab === item.id;
               if (item.id === 'videos') {
@@ -3646,7 +3646,7 @@ export default function App() {
                     onClick={handlePlusFeedNavClick}
                     aria-label="Fil d'actualité et publication"
                     title="Fil d'actualité & Publier"
-                    className={`w-10 h-10 rounded-full flex items-center justify-center text-white shadow-md transition-all cursor-pointer active:scale-95 ${
+                    className={`w-9 h-9 lg:w-10 lg:h-10 rounded-full flex items-center justify-center text-white shadow-md transition-all cursor-pointer active:scale-95 ${
                       isActive
                         ? 'bg-[#1D4ED8] ring-4 ring-blue-200 dark:ring-blue-400/30 scale-105'
                         : 'bg-[#2563EB] hover:bg-[#1D4ED8] shadow-blue-600/25'
@@ -3661,7 +3661,7 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`relative text-sm font-medium whitespace-nowrap shrink-0 pb-1.5 transition-colors cursor-pointer ${
+                  className={`relative text-xs lg:text-sm font-medium whitespace-nowrap shrink-0 pb-1.5 transition-colors cursor-pointer ${
                     isActive
                       ? 'text-blue-600 dark:text-white font-semibold'
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
@@ -3681,18 +3681,16 @@ export default function App() {
           </nav>
 
           {/* Right Controls: PWA Install + Theme Toggle + Notifications Bell + Desktop Action + Menu */}
-          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            <div className="hidden sm:block">
-              <PWAInstallButton compact />
-            </div>
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            <PWAInstallButton compact />
             <button
               type="button"
               onClick={toggleTheme}
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 dark:bg-[#152B56] dark:hover:bg-[#1B3569] dark:border-white/15 dark:text-amber-300 transition-colors cursor-pointer"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[42px] sm:min-w-[42px] flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 dark:bg-[#152B56] dark:hover:bg-[#1B3569] dark:border-white/15 dark:text-amber-300 transition-colors cursor-pointer"
               aria-label={theme === 'dark' ? 'Passer au mode clair' : 'Passer au mode sombre'}
               title={theme === 'dark' ? 'Mode clair' : 'Mode sombre'}
             >
-              {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+              {theme === 'dark' ? <Sun className="w-4 h-4 sm:w-5 sm:h-5" /> : <Moon className="w-4 h-4 sm:w-5 sm:h-5" />}
             </button>
 
             <button
@@ -3700,7 +3698,7 @@ export default function App() {
               onClick={() => {
                 setNotificationsOpen((open) => !open);
               }}
-              className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 dark:bg-[#152B56] dark:hover:bg-[#1B3569] dark:border-white/15 dark:text-slate-100 transition-colors cursor-pointer"
+              className="relative min-h-[36px] min-w-[36px] sm:min-h-[42px] sm:min-w-[42px] flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 dark:bg-[#152B56] dark:hover:bg-[#1B3569] dark:border-white/15 dark:text-slate-100 transition-colors cursor-pointer"
               aria-label={
                 unreadNotificationsCount > 0
                   ? `Notifications (${unreadNotificationsCount} non lues)`
@@ -3708,7 +3706,7 @@ export default function App() {
               }
               title="Notifications"
             >
-              <Bell className="w-5 h-5" />
+              <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
               {unreadNotificationsCount > 0 && (
                 <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold tabular-nums flex items-center justify-center shadow-md">
                   {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
@@ -3720,7 +3718,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('admin')}
-                className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+                className={`hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
                   activeTab === 'admin'
                     ? 'bg-[#2563EB] text-white border-[#2563EB]'
                     : 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-700 dark:bg-blue-500/20 dark:hover:bg-blue-500/30 dark:border-blue-400/35 dark:text-blue-200'
@@ -3736,33 +3734,35 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('compte')}
-                className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 dark:bg-[#152B56] dark:hover:bg-[#1B3569] dark:border-white/15 dark:text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                title="Mon compte"
+                className="hidden sm:inline-flex items-center gap-2 px-2 xl:px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 dark:bg-[#152B56] dark:hover:bg-[#1B3569] dark:border-white/15 dark:text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <StoryAvatarVisual
                   name={userAccount?.displayName || currentUser.displayName || 'U'}
                   avatarUrl={userAccount?.avatarUrl || currentUser.photoURL || undefined}
                   size="xs"
                 />
-                Mon compte
+                <span className="hidden xl:inline">Mon compte</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={handleAuth}
-                className="hidden sm:inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                title="Connexion"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 lg:px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogIn className="w-3.5 h-3.5" />
-                Connexion
+                <span className="hidden lg:inline">Connexion</span>
               </button>
             )}
 
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-blue-600 hover:bg-slate-100 dark:text-[#60A5FA] dark:hover:bg-white/10 transition-colors cursor-pointer"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[42px] sm:min-w-[42px] flex items-center justify-center rounded-xl text-blue-600 hover:bg-slate-100 dark:text-[#60A5FA] dark:hover:bg-white/10 transition-colors cursor-pointer"
               aria-label="Ouvrir le menu"
             >
-              <Menu className="w-6 h-6" />
+              <Menu className="w-5 h-5 sm:w-6 sm:h-6" />
             </button>
           </div>
         </div>
