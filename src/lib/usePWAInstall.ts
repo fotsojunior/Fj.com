@@ -28,6 +28,32 @@ function detectIOSDevice(): boolean {
   return /iphone|ipad|ipod/.test(ua) || isIPadOS;
 }
 
+const PWA_INSTALLED_STORAGE_KEY = 'fj_pwa_installed_v1';
+
+function markPwaInstalledFlag(installed: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (installed) {
+      localStorage.setItem(PWA_INSTALLED_STORAGE_KEY, '1');
+      window.dispatchEvent(new CustomEvent('fj-pwa-installed'));
+    } else {
+      localStorage.removeItem(PWA_INSTALLED_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function isAppInstalledLocally(): boolean {
+  if (detectStandaloneMode()) return true;
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(PWA_INSTALLED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 let sharedDeferredPrompt: BeforeInstallPromptEvent | null = null;
 let sharedIsInstalled = detectStandaloneMode();
 let listenersInitialized = false;
@@ -47,16 +73,21 @@ function initPWAListeners() {
   listenersInitialized = true;
 
   sharedIsInstalled = detectStandaloneMode();
+  if (sharedIsInstalled) {
+    markPwaInstalledFlag(true);
+  }
 
   window.addEventListener('beforeinstallprompt', (e: Event) => {
     e.preventDefault();
     sharedDeferredPrompt = e as BeforeInstallPromptEvent;
+    markPwaInstalledFlag(false);
     notifySubscribers();
   });
 
   window.addEventListener('appinstalled', () => {
     sharedIsInstalled = true;
     sharedDeferredPrompt = null;
+    markPwaInstalledFlag(true);
     notifySubscribers();
   });
 
@@ -66,6 +97,7 @@ function initPWAListeners() {
       if (ev.matches) {
         sharedIsInstalled = true;
         sharedDeferredPrompt = null;
+        markPwaInstalledFlag(true);
       } else {
         sharedIsInstalled = detectStandaloneMode();
       }
@@ -111,6 +143,7 @@ export function usePWAInstall() {
       sharedDeferredPrompt = null;
       if (outcome === 'accepted') {
         sharedIsInstalled = true;
+        markPwaInstalledFlag(true);
         notifySubscribers();
         return 'accepted';
       }

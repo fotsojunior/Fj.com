@@ -1,5 +1,6 @@
 import type { AppUser as User } from './supabase';
 import { registerAppServiceWorker } from './serviceWorker';
+import { isAppInstalledLocally } from './usePWAInstall';
 
 export type WebPushPermission = NotificationPermission | 'unsupported';
 
@@ -10,14 +11,15 @@ const REENGAGEMENT_DB_NAME = 'fj_reengagement_db';
 const REENGAGEMENT_DB_VERSION = 1;
 const REENGAGEMENT_STORE = 'state';
 const REENGAGEMENT_KEY = 'daily';
-const REENGAGEMENT_MAX_DAYS = 4;
-const REENGAGEMENT_INTERVAL_MS = 20 * 60 * 60 * 1000;
 const VISIT_PING_MIN_INTERVAL_MS = 10 * 60 * 1000;
 
 interface ReengagementLocalState {
+  firstVisitAt: number;
   lastVisitAt: number;
   sentCount: number;
   lastSentAt: number;
+  isConnected: boolean;
+  isInstalled: boolean;
 }
 
 export interface PushDispatchPayload {
@@ -85,9 +87,12 @@ function readLocalReengagementState(): ReengagementLocalState | null {
     const parsed = JSON.parse(raw) as Partial<ReengagementLocalState>;
     if (!parsed || typeof parsed !== 'object') return null;
     return {
+      firstVisitAt: Number(parsed.firstVisitAt || parsed.lastVisitAt || 0),
       lastVisitAt: Number(parsed.lastVisitAt || 0),
       sentCount: Math.max(0, Number(parsed.sentCount || 0)),
       lastSentAt: Number(parsed.lastSentAt || 0),
+      isConnected: Boolean(parsed.isConnected),
+      isInstalled: Boolean(parsed.isInstalled),
     };
   } catch {
     return null;
@@ -159,22 +164,21 @@ export async function recordAppVisitAndScheduleReengagement(
   if (typeof window === 'undefined') return;
   const now = Date.now();
   const prev = readLocalReengagementState();
-  const prevCount = prev?.sentCount ?? 0;
-  const prevSentAt = prev?.lastSentAt ?? 0;
-  const restartCycle =
-    prevCount >= REENGAGEMENT_MAX_DAYS &&
-    (!prevSentAt || now - prevSentAt >= REENGAGEMENT_INTERVAL_MS);
+  const isInstalled = isAppInstalledLocally();
 
   const nextState: ReengagementLocalState = {
+    firstVisitAt: prev?.firstVisitAt && prev.firstVisitAt > 0 ? prev.firstVisitAt : now,
     lastVisitAt: now,
-    sentCount: restartCycle ? 0 : prevCount,
-    lastSentAt: prevSentAt,
+    sentCount: prev?.sentCount ?? 0,
+    lastSentAt: prev?.lastSentAt ?? 0,
+    isConnected: Boolean(user),
+    isInstalled,
   };
 
   writeLocalReengagementState(nextState);
   await syncReengagementStateToDbAndSw(nextState);
 
-  let shouldPing = forcePing;
+  let shouldPing = forcePing || (prev ? prev.isInstalled !== isInstalled || prev.isConnected !== Boolean(user) : false);
   if (!shouldPing) {
     try {
       const lastPing = Number(localStorage.getItem(REENGAGEMENT_VISIT_PING_KEY) || '0');
@@ -212,6 +216,7 @@ export async function recordAppVisitAndScheduleReengagement(
       body: JSON.stringify({
         deviceId,
         endpoint: endpoint || undefined,
+        isInstalled,
       }),
     });
     if (resp.ok) {
@@ -477,6 +482,7 @@ export async function ensureWebPushSubscribed(
       headers,
       body: JSON.stringify({
         deviceId,
+        isInstalled: isAppInstalledLocally(),
         subscription: subscription.toJSON(),
       }),
     });

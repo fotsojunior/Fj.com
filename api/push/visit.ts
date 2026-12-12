@@ -22,6 +22,7 @@ export default async function handler(
     const body = (await parseJsonBody(req)) as {
       deviceId?: unknown;
       endpoint?: unknown;
+      isInstalled?: unknown;
     };
 
     const auth = await authenticateSupabaseRequest(req);
@@ -36,7 +37,13 @@ export default async function handler(
     const rawEndpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
     const safeEndpoint = rawEndpoint && isSafePushEndpoint(rawEndpoint) ? rawEndpoint : undefined;
 
-    await recordPushVisit(ownerId, safeEndpoint, auth?.token);
+    await recordPushVisit(
+      ownerId,
+      safeEndpoint,
+      auth?.token,
+      body.isInstalled === true,
+      auth?.uid ? anonymousDeviceId || undefined : undefined
+    );
     sendJson(res, 200, { ok: true });
   } catch (err) {
     console.error('push visit error:', err);

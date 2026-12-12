@@ -21,6 +21,7 @@ export default async function handler(
 
     const body = (await parseJsonBody(req)) as {
       deviceId?: unknown;
+      isInstalled?: unknown;
       subscription?: {
         endpoint?: unknown;
         keys?: { p256dh?: unknown; auth?: unknown };
@@ -55,7 +56,8 @@ export default async function handler(
     const result = await upsertUserPushSubscription(
       ownerId,
       { endpoint, p256dh, auth: authKey },
-      auth?.token
+      auth?.token,
+      body.isInstalled === true
     );
     if (!result.ok) {
       sendJson(res, 503, { error: result.error || 'Enregistrement impossible.' });

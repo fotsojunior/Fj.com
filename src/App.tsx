@@ -3523,6 +3523,24 @@ export default function App() {
     if (Notification.permission === 'granted') {
       void ensureWebPushSubscribed(currentUser, false).catch(() => {});
     }
+
+    const handlePwaInstalled = () => {
+      void recordAppVisitAndScheduleReengagement(currentUser, true).catch(() => {});
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && 'serviceWorker' in navigator) {
+        const target = navigator.serviceWorker.controller;
+        target?.postMessage({ type: 'CHECK_REENGAGEMENT' });
+      }
+    };
+
+    window.addEventListener('fj-pwa-installed', handlePwaInstalled);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('fj-pwa-installed', handlePwaInstalled);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [authReady, currentUser]);
 
   // Listen for Service Worker notification clicks while app is running

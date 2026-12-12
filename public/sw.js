@@ -9,26 +9,32 @@ const REENGAGEMENT_DB_NAME = 'fj_reengagement_db';
 const REENGAGEMENT_DB_VERSION = 1;
 const REENGAGEMENT_STORE = 'state';
 const REENGAGEMENT_KEY = 'daily';
-const REENGAGEMENT_MAX_DAYS = 4;
-const REENGAGEMENT_INTERVAL_MS = 20 * 60 * 60 * 1000;
-const REENGAGEMENT_MESSAGES = [
-  {
-    title: 'FJ-Tech Cameroun · Des techniciens près de chez vous',
-    body: 'Revenez sur fj-tech.cc : plombiers, électriciens, frigoristes et statuts du jour vous attendent sur https://www.fj-tech.cc',
-  },
-  {
-    title: 'FJ-Tech Cameroun · Nouveautés & quincaillerie',
-    body: 'Découvrez les nouveaux chantiers publiés et les offres en FCFA près de chez vous sur https://www.fj-tech.cc',
-  },
-  {
-    title: 'FJ-Tech Cameroun · Votre dépannage en 1 clic',
-    body: 'Besoin d’un pro vérifié aujourd’hui ? Contactez un technicien disponible en 1 clic sur https://www.fj-tech.cc',
-  },
-  {
-    title: 'FJ-Tech Cameroun · Restez connecté aux pros',
-    body: 'Consultez les derniers statuts 24 h et vidéos de chantiers sur https://www.fj-tech.cc',
-  },
-];
+const REENGAGEMENT_DAILY_PHASE_COUNT = 3;
+const REENGAGEMENT_DAILY_INTERVAL_MS = 20 * 60 * 60 * 1000;
+const REENGAGEMENT_WEEKLY_INTERVAL_ODD_MS = 68 * 60 * 60 * 1000;
+const REENGAGEMENT_WEEKLY_INTERVAL_EVEN_MS = 92 * 60 * 60 * 1000;
+
+function getReengagementRequiredIntervalMs(sentCount) {
+  if (sentCount < REENGAGEMENT_DAILY_PHASE_COUNT) {
+    return REENGAGEMENT_DAILY_INTERVAL_MS;
+  }
+  return (sentCount - REENGAGEMENT_DAILY_PHASE_COUNT) % 2 === 0
+    ? REENGAGEMENT_WEEKLY_INTERVAL_ODD_MS
+    : REENGAGEMENT_WEEKLY_INTERVAL_EVEN_MS;
+}
+
+function getReengagementMessage(isConnected) {
+  if (isConnected) {
+    return {
+      title: 'FJ-Tech Cameroun',
+      body: 'Téléchargez FJ-Tech pour bénéficier de nos fonctionnalités · Lien : https://www.fj-tech.cc',
+    };
+  }
+  return {
+    title: 'FJ-Tech Cameroun',
+    body: 'Connectez-vous et téléchargez FJ-Tech pour bénéficier de nos fonctionnalités · Lien : https://www.fj-tech.cc',
+  };
+}
 
 const SHELL_ASSETS = [
   '/',
@@ -243,16 +249,18 @@ async function checkAndTriggerLocalReengagement() {
       return;
     }
     const state = await readReengagementState();
-    if (!state || !state.lastVisitAt) return;
+    if (!state || state.isInstalled) return;
 
     const now = Date.now();
     const sentCount = Math.max(0, Number(state.sentCount || 0));
-    const lastVisitAt = Number(state.lastVisitAt || 0);
-    const lastSentAt = Number(state.lastSentAt || 0);
+    const anchorAt =
+      sentCount === 0
+        ? Number(state.firstVisitAt || state.lastVisitAt || 0)
+        : Number(state.lastSentAt || state.firstVisitAt || state.lastVisitAt || 0);
+    if (!anchorAt) return;
 
-    if (sentCount >= REENGAGEMENT_MAX_DAYS) return;
-    if (now - lastVisitAt < REENGAGEMENT_INTERVAL_MS) return;
-    if (lastSentAt && now - lastSentAt < REENGAGEMENT_INTERVAL_MS) return;
+    const requiredIntervalMs = getReengagementRequiredIntervalMs(sentCount);
+    if (now - anchorAt < requiredIntervalMs) return;
 
     const windowClients = await self.clients.matchAll({
       type: 'window',
@@ -265,14 +273,14 @@ async function checkAndTriggerLocalReengagement() {
       return;
     }
 
-    const msg = REENGAGEMENT_MESSAGES[sentCount % REENGAGEMENT_MESSAGES.length];
+    const msg = getReengagementMessage(Boolean(state.isConnected));
     const nextCount = sentCount + 1;
 
     await self.registration.showNotification(msg.title, {
       body: msg.body,
       icon: '/pwa-192x192.png',
       badge: '/pwa-192x192.png',
-      tag: `fj-reengagement-day-${nextCount}`,
+      tag: `fj-reengagement-${nextCount}`,
       renotify: true,
       vibrate: [200, 100, 200],
       data: {
@@ -285,9 +293,12 @@ async function checkAndTriggerLocalReengagement() {
     });
 
     await writeReengagementState({
-      lastVisitAt,
+      firstVisitAt: Number(state.firstVisitAt || state.lastVisitAt || now),
+      lastVisitAt: Number(state.lastVisitAt || now),
       sentCount: nextCount,
       lastSentAt: now,
+      isConnected: Boolean(state.isConnected),
+      isInstalled: Boolean(state.isInstalled),
     });
   } catch {
     // ignore background periodic sync failures
@@ -352,13 +363,16 @@ self.addEventListener('push', (event) => {
 
       if (payload.type === 'reengagement') {
         const existing = (await readReengagementState()) || {};
+        if (existing.isInstalled) {
+          return;
+        }
         await writeReengagementState({
+          firstVisitAt: Number(existing.firstVisitAt || existing.lastVisitAt || Date.now()),
           lastVisitAt: Number(existing.lastVisitAt || Date.now()),
-          sentCount: Math.min(
-            REENGAGEMENT_MAX_DAYS,
-            Math.max(Number(existing.sentCount || 0) + 1, 1)
-          ),
+          sentCount: Math.max(Number(existing.sentCount || 0) + 1, 1),
           lastSentAt: Date.now(),
+          isConnected: Boolean(existing.isConnected),
+          isInstalled: false,
         });
       }
 

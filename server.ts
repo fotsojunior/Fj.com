@@ -115,29 +115,36 @@ interface StoredPushSubscription {
   retentionSentCount?: number;
   lastRetentionSentAt?: number | null;
   retentionActive?: boolean;
+  appInstalled?: boolean;
 }
 
 const MAX_PUSH_SUBSCRIPTIONS_PER_USER = 10;
-const REENGAGEMENT_MAX_DAYS = 4;
-const REENGAGEMENT_INTERVAL_MS = 20 * 60 * 60 * 1000;
-const REENGAGEMENT_MESSAGES: Array<{ title: string; body: string }> = [
-  {
-    title: 'FJ-Tech Cameroun · Des techniciens près de chez vous',
-    body: 'Revenez sur fj-tech.cc : plombiers, électriciens, frigoristes et statuts du jour vous attendent sur https://www.fj-tech.cc',
-  },
-  {
-    title: 'FJ-Tech Cameroun · Nouveautés & quincaillerie',
-    body: 'Découvrez les nouveaux chantiers publiés et les offres en FCFA près de chez vous sur https://www.fj-tech.cc',
-  },
-  {
-    title: 'FJ-Tech Cameroun · Votre dépannage en 1 clic',
-    body: 'Besoin d’un pro vérifié aujourd’hui ? Contactez un technicien disponible en 1 clic sur https://www.fj-tech.cc',
-  },
-  {
-    title: 'FJ-Tech Cameroun · Restez connecté aux pros',
-    body: 'Consultez les derniers statuts 24 h et vidéos de chantiers sur https://www.fj-tech.cc',
-  },
-];
+const REENGAGEMENT_DAILY_PHASE_COUNT = 3; // 1 notification/jour pendant 3 jours
+const REENGAGEMENT_DAILY_INTERVAL_MS = 20 * 60 * 60 * 1000;
+const REENGAGEMENT_WEEKLY_INTERVAL_ODD_MS = 68 * 60 * 60 * 1000;
+const REENGAGEMENT_WEEKLY_INTERVAL_EVEN_MS = 92 * 60 * 60 * 1000;
+
+function getReengagementRequiredIntervalMs(sentCount: number): number {
+  if (sentCount < REENGAGEMENT_DAILY_PHASE_COUNT) {
+    return REENGAGEMENT_DAILY_INTERVAL_MS;
+  }
+  return (sentCount - REENGAGEMENT_DAILY_PHASE_COUNT) % 2 === 0
+    ? REENGAGEMENT_WEEKLY_INTERVAL_ODD_MS
+    : REENGAGEMENT_WEEKLY_INTERVAL_EVEN_MS;
+}
+
+function getReengagementMessage(isConnected: boolean): { title: string; body: string } {
+  if (isConnected) {
+    return {
+      title: 'FJ-Tech Cameroun',
+      body: 'Téléchargez FJ-Tech pour bénéficier de nos fonctionnalités · Lien : https://www.fj-tech.cc',
+    };
+  }
+  return {
+    title: 'FJ-Tech Cameroun',
+    body: 'Connectez-vous et téléchargez FJ-Tech pour bénéficier de nos fonctionnalités · Lien : https://www.fj-tech.cc',
+  };
+}
 const ALLOWED_PUSH_TYPES = new Set([
   'message',
   'service_request',
@@ -440,18 +447,18 @@ async function runServerDailyReengagement(): Promise<{
 
   for (const [uid, subs] of Array.from(pushSubscriptionsByUid.entries())) {
     const remaining: StoredPushSubscription[] = [];
+    const isConnected = Boolean(uid && !uid.startsWith('dev_'));
 
     for (const sub of subs) {
       const sentCount = Math.max(0, Number(sub.retentionSentCount || 0));
-      const lastVisitAt = Number(sub.lastVisitAt || sub.updatedAt || nowMs);
-      const lastRetentionSentAt = Number(sub.lastRetentionSentAt || 0);
-      const active = sub.retentionActive !== false;
+      const anchorAt =
+        sentCount === 0
+          ? Number(sub.lastVisitAt || sub.updatedAt || nowMs)
+          : Number(sub.lastRetentionSentAt || sub.lastVisitAt || sub.updatedAt || nowMs);
+      const active = sub.retentionActive !== false && sub.appInstalled !== true;
+      const requiredIntervalMs = getReengagementRequiredIntervalMs(sentCount);
 
-      const isDue =
-        active &&
-        sentCount < REENGAGEMENT_MAX_DAYS &&
-        nowMs - lastVisitAt >= REENGAGEMENT_INTERVAL_MS &&
-        (!lastRetentionSentAt || nowMs - lastRetentionSentAt >= REENGAGEMENT_INTERVAL_MS);
+      const isDue = active && nowMs - anchorAt >= requiredIntervalMs;
 
       if (!isDue) {
         remaining.push(sub);
@@ -459,7 +466,7 @@ async function runServerDailyReengagement(): Promise<{
       }
 
       checked += 1;
-      const msg = REENGAGEMENT_MESSAGES[sentCount % REENGAGEMENT_MESSAGES.length];
+      const msg = getReengagementMessage(isConnected);
       const nextCount = sentCount + 1;
 
       try {
@@ -470,7 +477,7 @@ async function runServerDailyReengagement(): Promise<{
             title: msg.title,
             body: msg.body,
             url: 'https://www.fj-tech.cc/',
-            tag: `fj-reengagement-day-${nextCount}`,
+            tag: `fj-reengagement-${nextCount}`,
             forceShow: true,
           }),
           { TTL: 86_400, urgency: 'normal' }
@@ -481,7 +488,7 @@ async function runServerDailyReengagement(): Promise<{
           ...sub,
           retentionSentCount: nextCount,
           lastRetentionSentAt: nowMs,
-          retentionActive: nextCount < REENGAGEMENT_MAX_DAYS,
+          retentionActive: true,
         });
       } catch (err) {
         const statusCode = (err as { statusCode?: number } | null)?.statusCode;
@@ -657,6 +664,7 @@ async function startServer() {
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
       const body = (req.body || {}) as {
         deviceId?: unknown;
+        isInstalled?: unknown;
         subscription?: {
           endpoint?: unknown;
           keys?: { p256dh?: unknown; auth?: unknown };
@@ -686,6 +694,7 @@ async function startServer() {
       }
 
       const now = Date.now();
+      const appInstalled = body.isInstalled === true;
       let previousRetention: Partial<StoredPushSubscription> | undefined;
       for (const [existingOwner, list] of Array.from(pushSubscriptionsByUid.entries())) {
         const match = list.find((item) => item.endpoint === endpoint);
@@ -712,7 +721,8 @@ async function startServer() {
         lastVisitAt: now,
         retentionSentCount: sentCount,
         lastRetentionSentAt: previousRetention?.lastRetentionSentAt ?? null,
-        retentionActive: sentCount < REENGAGEMENT_MAX_DAYS,
+        retentionActive: !appInstalled,
+        appInstalled,
       });
       const bounded = filtered.slice(-MAX_PUSH_SUBSCRIPTIONS_PER_USER);
       pushSubscriptionsByUid.set(owner.ownerId, bounded);
@@ -729,6 +739,7 @@ async function startServer() {
       const body = (req.body || {}) as {
         deviceId?: unknown;
         endpoint?: unknown;
+        isInstalled?: unknown;
       };
       const owner = await resolveOptionalPushOwner(req, body.deviceId);
       if (!owner) {
@@ -738,22 +749,37 @@ async function startServer() {
 
       const rawEndpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
       const safeEndpoint = rawEndpoint && isSafePushEndpoint(rawEndpoint) ? rawEndpoint : '';
+      const appInstalled = body.isInstalled === true;
+      const now = Date.now();
+
+      // If an authenticated user previously had an anonymous dev_ subscription, migrate it to their uid
+      if (owner.mode === 'authenticated' && isValidAnonymousDeviceId(body.deviceId)) {
+        const anonId = body.deviceId.trim();
+        const anonSubs = pushSubscriptionsByUid.get(anonId) || [];
+        if (anonSubs.length > 0) {
+          const userSubs = pushSubscriptionsByUid.get(owner.ownerId) || [];
+          const merged = [...userSubs];
+          for (const item of anonSubs) {
+            if (!merged.some((u) => u.endpoint === item.endpoint)) {
+              merged.push(item);
+            }
+          }
+          pushSubscriptionsByUid.set(owner.ownerId, merged.slice(-MAX_PUSH_SUBSCRIPTIONS_PER_USER));
+          pushSubscriptionsByUid.delete(anonId);
+        }
+      }
+
       const subs = pushSubscriptionsByUid.get(owner.ownerId) || [];
       if (subs.length > 0) {
-        const now = Date.now();
         const updated = subs.map((item) => {
           if (safeEndpoint && item.endpoint !== safeEndpoint) return item;
-          const prevCount = Math.max(0, Number(item.retentionSentCount || 0));
-          const prevSentAt = Number(item.lastRetentionSentAt || 0);
-          const restartCycle =
-            prevCount >= REENGAGEMENT_MAX_DAYS &&
-            (!prevSentAt || now - prevSentAt >= REENGAGEMENT_INTERVAL_MS);
           return {
             ...item,
             updatedAt: now,
             lastVisitAt: now,
-            retentionSentCount: restartCycle ? 0 : prevCount,
-            retentionActive: true,
+            retentionSentCount: Math.max(0, Number(item.retentionSentCount || 0)),
+            retentionActive: !appInstalled,
+            appInstalled,
           };
         });
         pushSubscriptionsByUid.set(owner.ownerId, updated);

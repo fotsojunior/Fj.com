@@ -471,6 +471,7 @@ create table if not exists public.push_subscriptions (
   retention_sent_count integer not null default 0,
   last_retention_sent_at timestamptz,
   retention_active boolean not null default true,
+  app_installed boolean not null default false,
   updated_at timestamptz default now()
 );
 
@@ -478,6 +479,7 @@ alter table public.push_subscriptions add column if not exists last_visit_at tim
 alter table public.push_subscriptions add column if not exists retention_sent_count integer not null default 0;
 alter table public.push_subscriptions add column if not exists last_retention_sent_at timestamptz;
 alter table public.push_subscriptions add column if not exists retention_active boolean not null default true;
+alter table public.push_subscriptions add column if not exists app_installed boolean not null default false;
 
 -- =============================================================================
 -- 3. INDEX, CONTRAINTES & TRIGGERS

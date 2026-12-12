@@ -24,30 +24,36 @@ export interface StoredPushSubRow {
   retention_sent_count?: number;
   last_retention_sent_at?: string | null;
   retention_active?: boolean;
+  app_installed?: boolean;
   updated_at?: string;
 }
 
-export const REENGAGEMENT_MAX_DAYS = 4; // Au moins 3 jours (J+1, J+2, J+3, J+4)
-export const REENGAGEMENT_INTERVAL_MS = 20 * 60 * 60 * 1000; // 1 notification/jour max
+export const REENGAGEMENT_DAILY_PHASE_COUNT = 3; // 1 notification/jour pendant 3 jours
+export const REENGAGEMENT_DAILY_INTERVAL_MS = 20 * 60 * 60 * 1000;
+export const REENGAGEMENT_WEEKLY_INTERVAL_ODD_MS = 68 * 60 * 60 * 1000; // +3 jours
+export const REENGAGEMENT_WEEKLY_INTERVAL_EVEN_MS = 92 * 60 * 60 * 1000; // +4 jours => 2 fois/semaine
 
-export const REENGAGEMENT_MESSAGES: Array<{ title: string; body: string }> = [
-  {
-    title: 'FJ-Tech Cameroun · Des techniciens près de chez vous',
-    body: 'Revenez sur fj-tech.cc : plombiers, électriciens, frigoristes et statuts du jour vous attendent sur https://www.fj-tech.cc',
-  },
-  {
-    title: 'FJ-Tech Cameroun · Nouveautés & quincaillerie',
-    body: 'Découvrez les nouveaux chantiers publiés et les offres en FCFA près de chez vous sur https://www.fj-tech.cc',
-  },
-  {
-    title: 'FJ-Tech Cameroun · Votre dépannage en 1 clic',
-    body: 'Besoin d’un pro vérifié aujourd’hui ? Contactez un technicien disponible en 1 clic sur https://www.fj-tech.cc',
-  },
-  {
-    title: 'FJ-Tech Cameroun · Restez connecté aux pros',
-    body: 'Consultez les derniers statuts 24 h et vidéos de chantiers sur https://www.fj-tech.cc',
-  },
-];
+export function getReengagementRequiredIntervalMs(sentCount: number): number {
+  if (sentCount < REENGAGEMENT_DAILY_PHASE_COUNT) {
+    return REENGAGEMENT_DAILY_INTERVAL_MS;
+  }
+  return (sentCount - REENGAGEMENT_DAILY_PHASE_COUNT) % 2 === 0
+    ? REENGAGEMENT_WEEKLY_INTERVAL_ODD_MS
+    : REENGAGEMENT_WEEKLY_INTERVAL_EVEN_MS;
+}
+
+export function getReengagementMessage(isConnected: boolean): { title: string; body: string } {
+  if (isConnected) {
+    return {
+      title: 'FJ-Tech Cameroun',
+      body: 'Téléchargez FJ-Tech pour bénéficier de nos fonctionnalités · Lien : https://www.fj-tech.cc',
+    };
+  }
+  return {
+    title: 'FJ-Tech Cameroun',
+    body: 'Connectez-vous et téléchargez FJ-Tech pour bénéficier de nos fonctionnalités · Lien : https://www.fj-tech.cc',
+  };
+}
 
 export const SUPABASE_URL = (
   process.env.VITE_SUPABASE_URL ||
@@ -394,7 +400,8 @@ export async function listUserPushSubscriptions(
 export async function upsertUserPushSubscription(
   userId: string,
   sub: { endpoint: string; p256dh: string; auth: string },
-  userToken?: string
+  userToken?: string,
+  isInstalled = false
 ): Promise<{ ok: boolean; error?: string }> {
   if (!SUPABASE_SERVICE_ROLE_KEY && !userToken) {
     return { ok: true };
@@ -419,12 +426,28 @@ export async function upsertUserPushSubscription(
       body: JSON.stringify({
         ...basePayload,
         last_visit_at: nowIso,
-        retention_active: true,
+        retention_active: !isInstalled,
+        app_installed: isInstalled,
       }),
     });
 
     if (!resp.ok) {
-      // Fallback if re-engagement columns haven't been added to Supabase yet
+      // Fallback if app_installed column hasn't been added to Supabase yet
+      resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          ...getSupabaseRestHeaders(userToken),
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify({
+          ...basePayload,
+          last_visit_at: nowIso,
+          retention_active: !isInstalled,
+        }),
+      });
+    }
+
+    if (!resp.ok) {
       resp = await fetch(url, {
         method: 'POST',
         headers: {
@@ -454,23 +477,56 @@ export async function upsertUserPushSubscription(
 export async function recordPushVisit(
   userId: string,
   endpoint?: string,
-  userToken?: string
+  userToken?: string,
+  isInstalled = false,
+  previousDeviceId?: string
 ): Promise<void> {
   if (!SUPABASE_SERVICE_ROLE_KEY && !userToken) return;
   try {
     const nowIso = new Date().toISOString();
+    const isConnected = !userId.startsWith('dev_');
+
+    // If an anonymous device just logged in, migrate its device push subscription to its authenticated user_id
+    if (isConnected && SUPABASE_SERVICE_ROLE_KEY && (previousDeviceId || endpoint)) {
+      const migrateFilter = endpoint
+        ? `endpoint=eq.${encodeURIComponent(endpoint)}`
+        : `user_id=eq.${encodeURIComponent(previousDeviceId!)}`;
+      await fetch(`${SUPABASE_URL}/rest/v1/push_subscriptions?${migrateFilter}`, {
+        method: 'PATCH',
+        headers: getSupabaseRestHeaders(),
+        body: JSON.stringify({
+          user_id: userId,
+          updated_at: nowIso,
+        }),
+      }).catch(() => {});
+    }
+
     const filter = endpoint
       ? `user_id=eq.${encodeURIComponent(userId)}&endpoint=eq.${encodeURIComponent(endpoint)}`
       : `user_id=eq.${encodeURIComponent(userId)}`;
-    await fetch(`${SUPABASE_URL}/rest/v1/push_subscriptions?${filter}`, {
+
+    const patchBody: Record<string, unknown> = {
+      last_visit_at: nowIso,
+      retention_active: !isInstalled,
+      updated_at: nowIso,
+    };
+
+    const resp = await fetch(`${SUPABASE_URL}/rest/v1/push_subscriptions?${filter}`, {
       method: 'PATCH',
       headers: getSupabaseRestHeaders(userToken),
       body: JSON.stringify({
-        last_visit_at: nowIso,
-        retention_active: true,
-        updated_at: nowIso,
+        ...patchBody,
+        app_installed: isInstalled,
       }),
     });
+
+    if (!resp.ok) {
+      await fetch(`${SUPABASE_URL}/rest/v1/push_subscriptions?${filter}`, {
+        method: 'PATCH',
+        headers: getSupabaseRestHeaders(userToken),
+        body: JSON.stringify(patchBody),
+      }).catch(() => {});
+    }
   } catch {
     // Non-fatal visit update
   }
@@ -486,18 +542,25 @@ export async function runDailyReengagementBroadcast(): Promise<{
   }
 
   const nowMs = Date.now();
-  const cutoffIso = new Date(nowMs - REENGAGEMENT_INTERVAL_MS).toISOString();
-  const url =
+  const baseSelect =
+    'user_id,endpoint,p256dh,auth,last_visit_at,retention_sent_count,last_retention_sent_at,updated_at';
+  let url =
     `${SUPABASE_URL}/rest/v1/push_subscriptions` +
     `?retention_active=eq.true` +
-    `&retention_sent_count=lt.${REENGAGEMENT_MAX_DAYS}` +
-    `&last_visit_at=lte.${encodeURIComponent(cutoffIso)}` +
-    `&select=user_id,endpoint,p256dh,auth,last_visit_at,retention_sent_count,last_retention_sent_at` +
-    `&order=last_visit_at.asc&limit=250`;
+    `&select=${baseSelect},app_installed` +
+    `&order=last_visit_at.asc&limit=500`;
 
-  const resp = await fetch(url, { headers: getSupabaseRestHeaders() });
+  let resp = await fetch(url, { headers: getSupabaseRestHeaders() });
   if (!resp.ok) {
-    return { checked: 0, sent: 0, pruned: 0 };
+    url =
+      `${SUPABASE_URL}/rest/v1/push_subscriptions` +
+      `?retention_active=eq.true` +
+      `&select=${baseSelect}` +
+      `&order=last_visit_at.asc&limit=500`;
+    resp = await fetch(url, { headers: getSupabaseRestHeaders() });
+    if (!resp.ok) {
+      return { checked: 0, sent: 0, pruned: 0 };
+    }
   }
 
   const rows = (await resp.json()) as StoredPushSubRow[];
@@ -507,11 +570,16 @@ export async function runDailyReengagementBroadcast(): Promise<{
 
   const dueRows = rows.filter((row) => {
     if (!isSafePushEndpoint(row.endpoint)) return false;
-    const lastSentMs = row.last_retention_sent_at ? Date.parse(row.last_retention_sent_at) : 0;
-    if (lastSentMs && nowMs - lastSentMs < REENGAGEMENT_INTERVAL_MS) {
-      return false;
-    }
-    return true;
+    if (row.app_installed === true) return false;
+    const sentCount = Math.max(0, Number(row.retention_sent_count || 0));
+    const requiredIntervalMs = getReengagementRequiredIntervalMs(sentCount);
+    const anchorIso =
+      sentCount === 0
+        ? row.last_visit_at || row.updated_at
+        : row.last_retention_sent_at || row.last_visit_at || row.updated_at;
+    const anchorMs = anchorIso ? Date.parse(anchorIso) : 0;
+    if (!anchorMs || Number.isNaN(anchorMs)) return false;
+    return nowMs - anchorMs >= requiredIntervalMs;
   });
 
   let sent = 0;
@@ -522,9 +590,10 @@ export async function runDailyReengagementBroadcast(): Promise<{
   wp.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
 
   for (const row of dueRows) {
-    const dayIndex = Math.max(0, Number(row.retention_sent_count || 0));
-    const msg = REENGAGEMENT_MESSAGES[dayIndex % REENGAGEMENT_MESSAGES.length];
-    const nextCount = dayIndex + 1;
+    const sentCount = Math.max(0, Number(row.retention_sent_count || 0));
+    const isConnected = Boolean(row.user_id && !row.user_id.startsWith('dev_'));
+    const msg = getReengagementMessage(isConnected);
+    const nextCount = sentCount + 1;
 
     try {
       await wp.sendNotification(
@@ -537,7 +606,7 @@ export async function runDailyReengagementBroadcast(): Promise<{
           title: msg.title,
           body: msg.body,
           url: 'https://www.fj-tech.cc/',
-          tag: `fj-reengagement-day-${nextCount}`,
+          tag: `fj-reengagement-${nextCount}`,
           forceShow: true,
         }),
         { TTL: 86_400, urgency: 'normal' }
@@ -551,7 +620,7 @@ export async function runDailyReengagementBroadcast(): Promise<{
           body: JSON.stringify({
             retention_sent_count: nextCount,
             last_retention_sent_at: new Date().toISOString(),
-            retention_active: nextCount < REENGAGEMENT_MAX_DAYS,
+            retention_active: true,
           }),
         }
       ).catch(() => {});
