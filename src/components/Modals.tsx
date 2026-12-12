@@ -190,7 +190,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
         setUploadPercent(100);
         setMediaStatus(`Photo prête (${formatFileSize(compressed.blob.size)})`);
       } else if (isSupportedVideoFile(file)) {
-        setMediaStatus('Vérification de la vidéo (30 s · 15 Mo max)...');
+        setMediaStatus('Vérification de la vidéo (max 30 s · 30 Mo)...');
         const videoData = await inspectAndPrepareVideo(
           file,
           MAX_VIDEO_DURATION_SECONDS,
@@ -208,7 +208,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
         if (currentUser) {
           setUploadPercent(0);
           setMediaStatus(
-            `Compression & envoi · ${videoData.durationLabel} (${formatFileSize(videoData.videoBlob.size)})`
+            `Compression 720p & envoi · ${videoData.durationLabel} (${formatFileSize(videoData.videoBlob.size)})`
           );
           const controller = startPreparedVideoPreupload(
             videoData,
@@ -239,7 +239,11 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                 !controller.isAborted()
               ) {
                 const msg = err instanceof Error ? err.message : '';
-                if (msg.includes('Impossible de couper') || msg.includes('dépasse la limite')) {
+                if (
+                  msg.includes('trop volumineuse') ||
+                  msg.includes('trop longue') ||
+                  msg.includes('dépasse la limite')
+                ) {
                   setErrorMsg(msg);
                   setMediaStatus('');
                 } else {
@@ -257,11 +261,13 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
         }
       } else {
         setPreparingMedia(false);
-        setErrorMsg('Choisissez une photo ou une vidéo (coupée à 30 s · max 15 Mo).');
+        setErrorMsg('Choisissez une photo ou une vidéo valide (max 30 s · max 30 Mo).');
       }
     } catch (err) {
       if (mediaSelectionTokenRef.current === token) {
         setPreparingMedia(false);
+        setPreparedVideo(null);
+        setUploadPercent(null);
         setErrorMsg(err instanceof Error ? err.message : 'Erreur de préparation du fichier.');
         setMediaStatus('');
       }
@@ -400,7 +406,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
               Créer une story (24 h)
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-300 mt-0.5">
-              Photo, vidéo (coupe auto 30 s / 15 Mo max) ou statut texte
+              Photo, vidéo (max 30 s / 30 Mo) ou statut texte
             </p>
           </div>
           <button
@@ -524,7 +530,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                 {preparingMedia ? (
                   <div className="w-full min-h-[120px] px-4 py-5 rounded-xl bg-white dark:bg-[#102145] border border-blue-200 dark:border-blue-400/30 flex flex-col items-center justify-center gap-2.5 text-center">
                     <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                      {mediaStatus || 'Analyse & préparation (30 s · 15 Mo max)...'}
+                      {mediaStatus || 'Vérification vidéo (max 30 s · 30 Mo)...'}
                     </span>
                     <div className="w-full max-w-xs h-2 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
                       <div className="h-full w-1/2 bg-[#2563EB] dark:bg-blue-400 animate-pulse rounded-full" />
@@ -539,7 +545,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                       Ajouter une photo ou une vidéo
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-slate-300">
-                      Galerie, caméra ou fichiers · MP4 720p auto (coupe auto à 30 s · max 15 Mo)
+                      Galerie, caméra ou fichiers · Max 30 s · Max 30 Mo (compression MP4 720p auto)
                     </span>
                     <input
                       type="file"
@@ -587,6 +593,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                             poster={preparedVideo.thumbnailPreviewUrl}
                             controls
                             playsInline
+                            {...({ 'webkit-playsinline': 'true' } as Record<string, string>)}
                             preload="metadata"
                             onTimeUpdate={(ev) => {
                               if (ev.currentTarget.currentTime >= MAX_VIDEO_DURATION_SECONDS) {
@@ -597,10 +604,9 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                             className="w-full max-h-56 rounded-xl bg-black"
                           />
                         )}
-                        {(preparedVideo.wasTrimmed ||
-                          preparedVideo.originalSizeBytes > 15 * 1024 * 1024) && (
+                        {preparedVideo.wasCompressed && (
                           <span className="absolute top-2 left-2 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-semibold pointer-events-none">
-                            Coupée auto à {preparedVideo.durationLabel} (≤ 15 Mo)
+                            Optimisation 720p · {preparedVideo.durationLabel}
                           </span>
                         )}
                         <button

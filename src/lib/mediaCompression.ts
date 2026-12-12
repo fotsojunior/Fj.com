@@ -1,13 +1,45 @@
 import { uploadBlobToFjTechMedia } from './supabase';
 import { warmUpcomingVideos } from './videoPreloader';
 
-export const MAX_VIDEO_OUTPUT_BYTES = 15 * 1024 * 1024; // 15 Mo max après découpe/compression
-export const MAX_VIDEO_INPUT_BYTES = 35 * 1024 * 1024; // 35 Mo seuil d'entrée standard
-export const MAX_VIDEO_RAW_INPUT_BYTES = 500 * 1024 * 1024; // 500 Mo max brut avant découpe/compression auto
-export const MAX_VIDEO_DURATION_SECONDS = 30; // 30 secondes max
+export const MAX_VIDEO_FILE_BYTES = 30 * 1024 * 1024; // 30 Mo max en entrée
+export const MAX_VIDEO_OUTPUT_BYTES = 15 * 1024 * 1024; // 15 Mo max après compression 720p
+export const MAX_VIDEO_INPUT_BYTES = MAX_VIDEO_FILE_BYTES;
+export const MAX_VIDEO_RAW_INPUT_BYTES = MAX_VIDEO_FILE_BYTES; // 30 Mo max strict
+export const MAX_VIDEO_DURATION_SECONDS = 30; // 30 secondes max strict
 export const MAX_VIDEO_HEIGHT = 720; // 720p max
 export const TARGET_VIDEO_FPS = 30; // Jusqu'à 30 fps pour préserver la fluidité naturelle
 export const TARGET_VIDEO_BITRATE_BPS = 720_000; // ~720 kbps : démarrage rapide et lecture fluide 3G/4G mobile
+
+export const VIDEO_TOO_LARGE_ERROR =
+  'Vidéo trop volumineuse (maximum 30 Mo). Veuillez choisir une vidéo plus légère.';
+export const VIDEO_TOO_LONG_ERROR =
+  'Vidéo trop longue (maximum 30 secondes). Veuillez raccourcir votre vidéo avant de la publier.';
+
+export function validateVideoSizeBytes(
+  sizeBytes: number,
+  maxBytes: number = MAX_VIDEO_FILE_BYTES
+): void {
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+    throw new Error('Ce fichier vidéo est vide.');
+  }
+  if (sizeBytes > maxBytes) {
+    throw new Error(VIDEO_TOO_LARGE_ERROR);
+  }
+}
+
+export function validateVideoDurationSeconds(
+  durationSeconds: number,
+  maxDurationSeconds: number = MAX_VIDEO_DURATION_SECONDS
+): void {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    throw new Error(
+      'Impossible de lire la durée de cette vidéo. Veuillez choisir un fichier MP4 valide de 30 secondes maximum.'
+    );
+  }
+  if (durationSeconds > maxDurationSeconds) {
+    throw new Error(VIDEO_TOO_LONG_ERROR);
+  }
+}
 
 let activeMediaUploadCount = 0;
 const activeUploadListeners = new Set<(count: number) => void>();
@@ -261,7 +293,41 @@ async function createFallbackVideoThumbnailBlob(): Promise<Blob> {
   return canvasToBlob(canvas, 'image/jpeg', 0.76);
 }
 
-async function extractVideoMetadataAndThumb(file: File): Promise<{
+async function probeVideoMetadataWithMediabunny(
+  file: File
+): Promise<{ durationSeconds: number; width: number; height: number } | null> {
+  let input: import('mediabunny').Input | null = null;
+  try {
+    const mb = await import('mediabunny');
+    input = new mb.Input({
+      source: new mb.BlobSource(file),
+      formats: mb.ALL_FORMATS,
+    });
+    const videoTrack = await input.getPrimaryVideoTrack();
+    if (!videoTrack) return null;
+    const durationSeconds = await videoTrack.computeDuration().catch(() => 0);
+    const width = (await videoTrack.getDisplayWidth().catch(() => 0)) || 0;
+    const height = (await videoTrack.getDisplayHeight().catch(() => 0)) || 0;
+    return {
+      durationSeconds: Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 0,
+      width,
+      height,
+    };
+  } catch {
+    return null;
+  } finally {
+    try {
+      input?.dispose();
+    } catch {
+      // ignore dispose errors
+    }
+  }
+}
+
+async function extractVideoMetadataAndThumb(
+  file: File,
+  maxDurationSeconds: number = MAX_VIDEO_DURATION_SECONDS
+): Promise<{
   durationSeconds: number;
   width: number;
   height: number;
@@ -291,18 +357,40 @@ async function extractVideoMetadataAndThumb(file: File): Promise<{
     });
 
     if (!loadedOk) {
+      const probed = await probeVideoMetadataWithMediabunny(file);
+      const probedDuration = probed?.durationSeconds || 0;
+      if (probedDuration > maxDurationSeconds) {
+        throw new Error(VIDEO_TOO_LONG_ERROR);
+      }
       const thumbnailBlob = await createFallbackVideoThumbnailBlob();
       return {
-        durationSeconds: 0,
-        width: 0,
-        height: 0,
+        durationSeconds: probedDuration,
+        width: probed?.width || 0,
+        height: probed?.height || 0,
         thumbnailBlob,
         previewPlayable: false,
-        needsServerProbe: true,
+        needsServerProbe: probedDuration <= 0,
       };
     }
 
-    const durationSeconds = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    let durationSeconds = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    let probedWidth = 0;
+    let probedHeight = 0;
+
+    if (durationSeconds <= 0) {
+      const probed = await probeVideoMetadataWithMediabunny(file);
+      if (probed) {
+        durationSeconds = probed.durationSeconds;
+        probedWidth = probed.width;
+        probedHeight = probed.height;
+      }
+    }
+
+    // Immediate duration gate right after loadedmetadata (skip seeking/canvas work if too long)
+    if (durationSeconds > maxDurationSeconds) {
+      throw new Error(VIDEO_TOO_LONG_ERROR);
+    }
+
     const targetSeek = durationSeconds > 0 ? Math.min(0.25, Math.max(0.05, durationSeconds * 0.02)) : 0.1;
 
     await new Promise<void>((resolve) => {
@@ -321,8 +409,8 @@ async function extractVideoMetadataAndThumb(file: File): Promise<{
       }
     });
 
-    const vw = video.videoWidth || 640;
-    const vh = video.videoHeight || 360;
+    const vw = video.videoWidth || probedWidth || 640;
+    const vh = video.videoHeight || probedHeight || 360;
     const scale = Math.min(1, 720 / Math.max(vw, vh));
     const cw = Math.max(1, Math.round(vw * scale));
     const ch = Math.max(1, Math.round(vh * scale));
@@ -386,19 +474,12 @@ export async function inspectAndPrepareVideo(
     throw new Error('Veuillez sélectionner un fichier vidéo valide (MP4, WebM, MOV, MKV).');
   }
 
-  if (file.size <= 0) {
-    throw new Error('Ce fichier vidéo est vide.');
-  }
-
-  if (file.size > MAX_VIDEO_RAW_INPUT_BYTES) {
-    throw new Error(
-      `Cette vidéo pèse ${formatFileSize(file.size)}, ce qui dépasse la limite brute maximale de 500 Mo.`
-    );
-  }
+  // 1. Immediate file size check before reading metadata or starting any upload
+  validateVideoSizeBytes(file.size, MAX_VIDEO_FILE_BYTES);
 
   const effectiveMaxDuration = Math.min(MAX_VIDEO_DURATION_SECONDS, Math.max(1, maxDurationSeconds));
 
-  onStatus?.('Analyse rapide de la vidéo...');
+  onStatus?.('Vérification de la vidéo (max 30 s · 30 Mo)...');
   const {
     durationSeconds,
     width,
@@ -406,33 +487,27 @@ export async function inspectAndPrepareVideo(
     thumbnailBlob,
     previewPlayable,
     needsServerProbe,
-  } = await extractVideoMetadataAndThumb(file);
+  } = await extractVideoMetadataAndThumb(file, effectiveMaxDuration);
 
-  const needsTrim = durationSeconds > effectiveMaxDuration + 0.1;
-  const needsWeightReduction = file.size > MAX_VIDEO_OUTPUT_BYTES;
+  // 2. Strict real duration check from loadedmetadata before any upload
+  validateVideoDurationSeconds(durationSeconds, effectiveMaxDuration);
 
-  if (needsTrim && needsWeightReduction) {
+  if (file.size > MAX_VIDEO_OUTPUT_BYTES) {
     onStatus?.(
-      `Vidéo (${formatDurationLabel(durationSeconds)} · ${formatFileSize(file.size)}) → découpe auto à ${effectiveMaxDuration} s & ≤ 15 Mo...`
+      `Vidéo valide (${formatDurationLabel(durationSeconds)} · ${formatFileSize(file.size)}) → compression 720p...`
     );
-  } else if (needsTrim) {
+  } else {
     onStatus?.(
-      `Vidéo de ${formatDurationLabel(durationSeconds)} → découpe auto à ${effectiveMaxDuration} s...`
-    );
-  } else if (needsWeightReduction) {
-    onStatus?.(
-      `Vidéo de ${formatFileSize(file.size)} → compression auto ≤ 15 Mo...`
+      `Vidéo valide (${formatDurationLabel(durationSeconds)} · ${formatFileSize(file.size)}) · optimisation 720p...`
     );
   }
 
   const normalizedMime = inferVideoMimeType(file);
-  const clampedDuration =
-    durationSeconds > 0 ? Math.min(effectiveMaxDuration, Math.max(1, Math.round(durationSeconds))) : 0;
+  const clampedDuration = Math.min(effectiveMaxDuration, Math.max(1, Math.round(durationSeconds)));
   const exceeds720p =
     width > 0 && height > 0 && (Math.min(width, height) > MAX_VIDEO_HEIGHT || Math.max(width, height) > 1280);
   const needsTranscode =
-    needsTrim ||
-    needsWeightReduction ||
+    file.size > MAX_VIDEO_OUTPUT_BYTES ||
     exceeds720p ||
     needsServerProbe ||
     file.size > 2 * 1024 * 1024 ||
@@ -444,10 +519,10 @@ export async function inspectAndPrepareVideo(
     thumbnailBlob,
     thumbnailMimeType: thumbnailBlob.type || 'image/jpeg',
     durationSeconds: clampedDuration,
-    durationLabel: clampedDuration > 0 ? formatDurationLabel(clampedDuration) : 'Vidéo',
-    originalDurationSeconds: durationSeconds > 0 ? Math.round(durationSeconds) : 0,
+    durationLabel: formatDurationLabel(clampedDuration),
+    originalDurationSeconds: durationSeconds,
     maxDurationSeconds: effectiveMaxDuration,
-    wasTrimmed: needsTrim,
+    wasTrimmed: false,
     width,
     height,
     originalSizeBytes: file.size,
@@ -1208,56 +1283,50 @@ async function compressVideoInBrowser(
     };
   }
 
-  // Pass 3: proportional trim so output is strictly <= 15 Mo if encoder ignored bitrate ceiling
-  const referenceSize = pass2.status === 'ok' ? pass2.blob.size : pass1.blob.size;
-  const shortenedEnd = Math.max(
-    4,
-    Math.floor(pass1.clipSeconds * ((13 * 1024 * 1024) / Math.max(1, referenceSize)))
-  );
-  if (shortenedEnd < pass1.clipSeconds) {
-    onStatus?.(`Coupe auto à ${shortenedEnd} s pour rester sous 15 Mo...`);
-    const pass3 = await runMediabunnyPass({
-      maxShortEdge: 540,
-      bitrateCap: tighterBps,
-      audioBitrate: 64_000,
-      trimEnd: shortenedEnd,
+  // Pass 3: reduce resolution to 480p / lower bitrate while preserving full duration (<= 30 s)
+  const targetBps480 = Math.min(480_000, computeTargetVideoBps(pass1.clipSeconds, 10 * 1024 * 1024));
+  onStatus?.('Compression optimisée (480p) pour mobile...');
+  const pass3 = await runMediabunnyPass({
+    maxShortEdge: 480,
+    bitrateCap: targetBps480,
+    audioBitrate: 64_000,
+    trimEnd: effectiveMaxDuration,
+  });
+  if (pass3.status === 'ok') {
+    if (pass3.blob.size <= MAX_VIDEO_OUTPUT_BYTES) {
+      return {
+        blob: pass3.blob,
+        mimeType: 'video/mp4',
+        durationSeconds: Math.max(1, Math.min(effectiveMaxDuration, Math.round(pass3.clipSeconds))),
+      };
+    }
+
+    // Pass 4: 360p fallback if hardware VBR still exceeded 15 Mo
+    const targetBps360 = Math.min(340_000, computeTargetVideoBps(pass1.clipSeconds, 8 * 1024 * 1024));
+    onStatus?.('Compression légère finale (360p)...');
+    const pass4 = await runMediabunnyPass({
+      maxShortEdge: 360,
+      bitrateCap: targetBps360,
+      audioBitrate: 48_000,
+      trimEnd: effectiveMaxDuration,
     });
-    if (pass3.status === 'ok') {
-      if (pass3.blob.size <= MAX_VIDEO_OUTPUT_BYTES) {
-        return {
-          blob: pass3.blob,
-          mimeType: 'video/mp4',
-          durationSeconds: Math.max(1, Math.min(effectiveMaxDuration, Math.round(pass3.clipSeconds))),
-        };
-      }
-      // Pass 4: emergency cut at 480p / 420 kbps if hardware VBR still overshot 15 Mo
-      const emergencyEnd = Math.max(
-        3,
-        Math.floor(shortenedEnd * ((11.5 * 1024 * 1024) / Math.max(1, pass3.blob.size)))
-      );
-      onStatus?.(`Coupe finale à ${emergencyEnd} s (≤ 15 Mo)...`);
-      const pass4 = await runMediabunnyPass({
-        maxShortEdge: 480,
-        bitrateCap: 420_000,
-        audioBitrate: 64_000,
-        trimEnd: emergencyEnd,
-      });
-      if (pass4.status === 'ok' && pass4.blob.size <= MAX_VIDEO_OUTPUT_BYTES) {
-        return {
-          blob: pass4.blob,
-          mimeType: 'video/mp4',
-          durationSeconds: Math.max(1, Math.min(effectiveMaxDuration, Math.round(pass4.clipSeconds))),
-        };
-      }
+    if (pass4.status === 'ok' && pass4.blob.size <= MAX_VIDEO_OUTPUT_BYTES) {
+      return {
+        blob: pass4.blob,
+        mimeType: 'video/mp4',
+        durationSeconds: Math.max(1, Math.min(effectiveMaxDuration, Math.round(pass4.clipSeconds))),
+      };
     }
   }
 
-  const bestBlob =
-    pass2.status === 'ok' && pass2.blob.size < pass1.blob.size ? pass2.blob : pass1.blob;
+  const candidates = [pass1, pass2, pass3]
+    .filter((p): p is Extract<typeof pass1, { status: 'ok' }> => p.status === 'ok')
+    .sort((a, b) => a.blob.size - b.blob.size);
+  const bestPass = candidates[0] ?? pass1;
   return {
-    blob: bestBlob,
+    blob: bestPass.blob,
     mimeType: 'video/mp4',
-    durationSeconds: Math.max(1, Math.min(effectiveMaxDuration, Math.round(pass1.clipSeconds))),
+    durationSeconds: Math.max(1, Math.min(effectiveMaxDuration, Math.round(bestPass.clipSeconds))),
   };
 }
 
@@ -1323,7 +1392,15 @@ export async function uploadPreparedVideoMedia(
       Math.max(1, maxDurationSeconds)
     );
 
-    // Step 1: Trim (max 30s) & compress client-side BEFORE any upload (max 720p, MP4 H.264/AAC, <= 15 Mo)
+    // Defense-in-depth guard: never upload any video exceeding 30 Mo or 30 seconds
+    validateVideoSizeBytes(prepared.originalSizeBytes, MAX_VIDEO_FILE_BYTES);
+    validateVideoSizeBytes(prepared.videoBlob.size, MAX_VIDEO_FILE_BYTES);
+    validateVideoDurationSeconds(
+      prepared.originalDurationSeconds || prepared.durationSeconds,
+      effectiveMaxDuration
+    );
+
+    // Step 1: Compress valid video client-side BEFORE upload (max 720p, MP4 H.264/AAC)
     let compressedClient: { blob: Blob; mimeType: string; durationSeconds: number } | null;
     if (clientCompressionCache.has(prepared)) {
       compressedClient = clientCompressionCache.get(prepared) ?? null;
@@ -1378,7 +1455,7 @@ export async function uploadPreparedVideoMedia(
 
     if (rawTooLong || rawTooHeavyOrUnsupported) {
       throw new Error(
-        'Impossible de couper et compresser cette vidéo sous 30 s et 15 Mo sur cet appareil. Utilisez un fichier MP4 standard.'
+        'Impossible de compresser cette vidéo sous 15 Mo sur cet appareil. Veuillez choisir un fichier MP4 plus léger.'
       );
     }
 

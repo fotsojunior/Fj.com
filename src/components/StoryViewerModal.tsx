@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Download,
   Eye,
+  Loader2,
   MessageCircle,
   Pause,
   Play,
@@ -110,6 +111,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const [interactions, setInteractions] = useState<StoryInteraction[]>([]);
   const [isViewersOpen, setIsViewersOpen] = useState(false);
   const [viewersFilter, setViewersFilter] = useState<'all' | 'reactions'>('all');
+  const [isVideoBuffering, setIsVideoBuffering] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pointerDownTimeRef = useRef<number>(0);
@@ -357,11 +359,14 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     }
   }, [storyIdx, groupIdx, groups]);
 
-  // Reset elapsed timer on story change
+  // Reset elapsed timer & buffering indicator on story change
   useEffect(() => {
     elapsedMsRef.current = 0;
     setProgress(0);
-  }, [activeStory?.id]);
+    setIsVideoBuffering(
+      Boolean(activeStory && activeStory.mediaType === 'video' && sanitizeMediaUrl(activeStory.mediaUrl))
+    );
+  }, [activeStory?.id, activeStory?.mediaType, activeStory?.mediaUrl]);
 
   // Progress timer for image / text stories
   useEffect(() => {
@@ -649,13 +654,16 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
             {activeGroup.stories.map((st, idx) => {
               const fillPct =
                 idx < storyIdx ? 100 : idx === storyIdx ? progress : 0;
+              const isBufferingActiveBar = idx === storyIdx && isVideo && isVideoBuffering && !isPaused;
               return (
                 <div
                   key={st.id}
                   className="h-1 flex-1 rounded-full bg-white/30 overflow-hidden"
                 >
                   <div
-                    className="h-full bg-white rounded-full transition-none"
+                    className={`h-full bg-white rounded-full transition-none ${
+                      isBufferingActiveBar ? 'animate-pulse opacity-80' : ''
+                    }`}
                     style={{ width: `${fillPct}%` }}
                   />
                 </div>
@@ -813,18 +821,35 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
               threshold={0.2}
               skeletonLabel="Chargement du statut..."
               ariaLabel={activeStory.title}
-              onPlaybackReady={() => markStoryReady(activeStory.id)}
+              onPlaybackReady={() => {
+                setIsVideoBuffering(false);
+                markStoryReady(activeStory.id);
+              }}
+              onWaiting={() => setIsVideoBuffering(true)}
+              onPlaying={() => setIsVideoBuffering(false)}
               onAutoMute={() => setMuted(true)}
               containerClassName="relative w-full h-full flex items-center justify-center bg-black"
               className="w-full h-full object-contain bg-black"
               onTimeUpdate={(e) => {
                 const v = e.currentTarget;
+                setIsVideoBuffering(false);
                 if (v.duration > 0) {
                   setProgress(Math.min(100, (v.currentTime / v.duration) * 100));
                 }
               }}
               onEnded={goNext}
             />
+          )}
+
+          {isVideo && isVideoBuffering && !isPaused && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-3 py-1 rounded-full bg-black/70 border border-white/15 text-[11px] font-medium text-slate-100 inline-flex items-center gap-1.5 backdrop-blur-sm"
+            >
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
+              <span>Mise en mémoire tampon...</span>
+            </div>
           )}
 
           {(!activeStory.mediaType || activeStory.mediaType === 'text' || !safeMediaUrl) && (

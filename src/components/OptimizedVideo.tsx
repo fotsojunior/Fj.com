@@ -63,6 +63,8 @@ interface OptimizedVideoProps {
   onVisibilityChange?: (isVisible: boolean) => void;
   onPlaybackReady?: () => void;
   onAutoMute?: () => void;
+  onPlaying?: React.ReactEventHandler<HTMLVideoElement>;
+  onWaiting?: React.ReactEventHandler<HTMLVideoElement>;
   onTimeUpdate?: React.ReactEventHandler<HTMLVideoElement>;
   onEnded?: () => void;
   onClick?: React.MouseEventHandler<HTMLDivElement>;
@@ -90,6 +92,8 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
   onVisibilityChange,
   onPlaybackReady,
   onAutoMute,
+  onPlaying,
+  onWaiting,
   onTimeUpdate,
   onEnded,
   onClick,
@@ -114,6 +118,8 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
   const onVisibilityChangeRef = useRef(onVisibilityChange);
   const onPlaybackReadyRef = useRef(onPlaybackReady);
   const onAutoMuteRef = useRef(onAutoMute);
+  const onPlayingRef = useRef(onPlaying);
+  const onWaitingRef = useRef(onWaiting);
   const onTimeUpdateRef = useRef(onTimeUpdate);
   const onEndedRef = useRef(onEnded);
   const pausedRef = useRef(paused);
@@ -124,6 +130,8 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
   onVisibilityChangeRef.current = onVisibilityChange;
   onPlaybackReadyRef.current = onPlaybackReady;
   onAutoMuteRef.current = onAutoMute;
+  onPlayingRef.current = onPlaying;
+  onWaitingRef.current = onWaiting;
   onTimeUpdateRef.current = onTimeUpdate;
   onEndedRef.current = onEnded;
   pausedRef.current = paused;
@@ -223,6 +231,10 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
 
   const setMergedVideoRef = useCallback((el: HTMLVideoElement | null) => {
     internalVideoRef.current = el;
+    if (el) {
+      el.setAttribute('playsinline', 'true');
+      el.setAttribute('webkit-playsinline', 'true');
+    }
     const extRef = externalVideoRef.current;
     if (!extRef) return;
     if (typeof extRef === 'function') {
@@ -576,6 +588,7 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
           muted={muted}
           loop={loop}
           playsInline={playsInline}
+          {...({ 'webkit-playsinline': 'true' } as Record<string, string>)}
           preload={effectivePreload}
           aria-label={ariaLabel}
           onLoadedMetadata={(e) => {
@@ -613,10 +626,11 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
             stopBuffering();
             notifyPlaybackReady();
           }}
-          onPlaying={() => {
+          onPlaying={(e) => {
             setIsReady(true);
             stopBuffering();
             schedulePlayingReady();
+            onPlayingRef.current?.(e);
           }}
           onSeeked={() => {
             stopBuffering();
@@ -626,6 +640,7 @@ export const OptimizedVideo: React.FC<OptimizedVideoProps> = ({
             if (inViewport && !pausedRef.current && e.currentTarget.readyState < 3) {
               scheduleBuffering(420);
             }
+            onWaitingRef.current?.(e);
           }}
           onStalled={(e) => {
             if (inViewport && !pausedRef.current && e.currentTarget.readyState < 2) {

@@ -961,12 +961,13 @@ export const VideosView: React.FC<VideosViewProps> = ({
 
   const handleVideoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setErrorMsg('');
     clearVideoSelection(false);
     const token = ++videoSelectionTokenRef.current;
     setPreparingVideo(true);
-    setMediaStatus('Vérification de la vidéo (30 s · 15 Mo max)...');
+    setMediaStatus('Vérification de la vidéo (max 30 s · 30 Mo)...');
 
     try {
       const result = await inspectAndPrepareVideo(
@@ -988,7 +989,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
       if (currentUser) {
         setUploadPercent(0);
         setMediaStatus(
-          `Envoi express démarré · ${result.durationLabel} (${formatFileSize(result.videoBlob.size)})`
+          `Compression 720p & envoi · ${result.durationLabel} (${formatFileSize(result.videoBlob.size)})`
         );
         const controller = startPreparedVideoPreupload(
           result,
@@ -1019,7 +1020,11 @@ export const VideosView: React.FC<VideosViewProps> = ({
               !controller.isAborted()
             ) {
               const msg = err instanceof Error ? err.message : '';
-              if (msg.includes('Impossible de couper') || msg.includes('dépasse la limite')) {
+              if (
+                msg.includes('trop volumineuse') ||
+                msg.includes('trop longue') ||
+                msg.includes('dépasse la limite')
+              ) {
                 setErrorMsg(msg);
                 setMediaStatus('');
               } else {
@@ -1037,12 +1042,15 @@ export const VideosView: React.FC<VideosViewProps> = ({
       }
     } catch (err) {
       if (videoSelectionTokenRef.current === token) {
+        const msg = err instanceof Error ? err.message : 'Erreur lors de la préparation vidéo.';
         setPreparingVideo(false);
-        setErrorMsg(err instanceof Error ? err.message : 'Erreur lors de la préparation vidéo.');
+        setPreparedVideo(null);
+        setUploadPercent(null);
+        setErrorMsg(msg);
         setMediaStatus('');
+        onNotify(msg);
       }
     }
-    e.target.value = '';
   };
 
   const handlePublishVideo = (e: React.FormEvent) => {
@@ -1078,7 +1086,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
         return;
       }
     } else if (!preparedVideo) {
-      setErrorMsg('Veuillez sélectionner une vidéo (coupée à 30 s · max 15 Mo) avant de publier.');
+      setErrorMsg('Veuillez sélectionner une vidéo valide (max 30 s · max 30 Mo) avant de publier.');
       return;
     }
 
@@ -2852,7 +2860,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                   Publier une vidéo
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-300">
-                  Démonstration ou chantier (coupe auto à 30 s · 15 Mo max)
+                  Démonstration ou chantier (max 30 s · 30 Mo)
                 </p>
               </div>
             </button>
@@ -3763,7 +3771,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                       {preparingVideo ? (
                         <div className="w-full min-h-[120px] px-4 py-5 rounded-xl bg-white dark:bg-[#102145] border border-blue-200 dark:border-blue-400/30 flex flex-col items-center justify-center gap-2.5 text-center">
                           <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                            {mediaStatus || 'Analyse & compression vidéo (30 s · 15 Mo max)...'}
+                            {mediaStatus || 'Vérification vidéo (max 30 s · 30 Mo)...'}
                           </span>
                           <div className="w-full max-w-xs h-2 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
                             <div className="h-full w-1/2 bg-[#2563EB] dark:bg-blue-400 animate-pulse rounded-full" />
@@ -3778,7 +3786,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                             Ajouter une vidéo
                           </span>
                           <span className="text-[11px] text-slate-500 dark:text-slate-300">
-                            Galerie, caméra ou fichiers · MP4 720p auto (coupe auto à 30 s · max 15 Mo)
+                            Galerie, caméra ou fichiers · Max 30 s · Max 30 Mo (compression MP4 720p auto)
                           </span>
                           <input
                             type="file"
@@ -3806,6 +3814,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                                 poster={preparedVideo.thumbnailPreviewUrl}
                                 controls
                                 playsInline
+                                {...({ 'webkit-playsinline': 'true' } as Record<string, string>)}
                                 preload="metadata"
                                 onTimeUpdate={(ev) => {
                                   if (ev.currentTarget.currentTime >= MAX_VIDEO_DURATION_SECONDS) {
@@ -3816,10 +3825,9 @@ export const VideosView: React.FC<VideosViewProps> = ({
                                 className="w-full max-h-56 rounded-xl bg-black"
                               />
                             )}
-                            {(preparedVideo.wasTrimmed ||
-                              preparedVideo.originalSizeBytes > 15 * 1024 * 1024) && (
+                            {preparedVideo.wasCompressed && (
                               <span className="absolute top-2 left-2 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-semibold pointer-events-none">
-                                Coupée auto à {preparedVideo.durationLabel} (≤ 15 Mo)
+                                Optimisation 720p · {preparedVideo.durationLabel}
                               </span>
                             )}
                             <button
