@@ -48,9 +48,9 @@ export function getNetworkVideoBudget(): NetworkVideoBudget {
     return {
       isSlowNetwork: false,
       saveData: false,
-      aheadCount: 1,
+      aheadCount: 2,
       concurrency: 1,
-      preloadTimeoutMs: 4000,
+      preloadTimeoutMs: 3200,
     };
   }
 
@@ -73,16 +73,16 @@ export function getNetworkVideoBudget(): NetworkVideoBudget {
       saveData,
       aheadCount: 1,
       concurrency: 1,
-      preloadTimeoutMs: 4500,
+      preloadTimeoutMs: 3600,
     };
   }
 
   return {
     isSlowNetwork: false,
     saveData: false,
-    aheadCount: 1,
+    aheadCount: 2,
     concurrency: 1,
-    preloadTimeoutMs: 4000,
+    preloadTimeoutMs: 3000,
   };
 }
 
@@ -107,6 +107,12 @@ export function ensureOriginPreconnect(mediaUrl?: string | null): void {
     document.head.appendChild(pre);
   } catch {
     // ignore malformed URLs
+  }
+}
+
+export function warmMediaOrigins(urls: Array<string | null | undefined>): void {
+  for (const url of urls) {
+    if (url) ensureOriginPreconnect(url);
   }
 }
 
@@ -139,8 +145,8 @@ function disposeTempVideo(el: HTMLVideoElement): void {
 }
 
 /**
- * Gently warms ONLY the initial header/frame of an unmounted upcoming video (e.g. next story)
- * when the active video is not busy, then immediately releases the decoder.
+ * Gently warms the first frame & initial buffer of an upcoming video into the browser media cache
+ * when the active video is not busy, then immediately releases the temporary decoder.
  */
 function warmSingleVideo(url: string, timeoutMs: number, isSlowNetwork: boolean): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();

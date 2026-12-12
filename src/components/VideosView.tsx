@@ -60,7 +60,11 @@ import {
   type PreparedVideoResult,
   type VideoPreuploadController,
 } from '../lib/mediaCompression';
-import { warmMediaImage } from '../lib/videoPreloader';
+import {
+  warmMediaImage,
+  warmMediaOrigins,
+  warmUpcomingVideos,
+} from '../lib/videoPreloader';
 import type { BackgroundPublishTask, BackgroundVideoPublishPayload } from '../lib/publishQueue';
 import { copyTextToClipboard } from '../lib/share';
 import { trackAnalyticsEvent } from '../lib/consentAnalytics';
@@ -217,6 +221,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
   const [accentColor, setAccentColor] = useState('#2563EB');
 
   const [preparedVideo, setPreparedVideo] = useState<PreparedVideoResult | null>(null);
+  const [preparingVideo, setPreparingVideo] = useState(false);
   const [preparedPhotos, setPreparedPhotos] = useState<CompressedImageResult[]>([]);
   const [preparingPhotos, setPreparingPhotos] = useState(false);
   const [mediaStatus, setMediaStatus] = useState('');
@@ -465,16 +470,24 @@ export const VideosView: React.FC<VideosViewProps> = ({
     });
   }, []);
 
-  // Gentle fallback timer only if active video stays paused or slow; once playing, next video buffers directly in DOM
+  // Preconnect video CDN origins immediately so first frame request skips DNS/TLS handshake
+  useEffect(() => {
+    if (filteredVideoItems.length === 0) return;
+    warmMediaOrigins(
+      filteredVideoItems.slice(0, 8).flatMap((v) => [v.videoUrl, v.thumbnailUrl])
+    );
+  }, [filteredVideoItems]);
+
+  // Fast fallback timer so upcoming video prewarming unlocks quickly after playback starts
   useEffect(() => {
     setPreloadUnlocked(false);
-    const t = window.setTimeout(() => setPreloadUnlocked(true), 3800);
+    const t = window.setTimeout(() => setPreloadUnlocked(true), 1400);
     return () => {
       window.clearTimeout(t);
     };
   }, [activeFeedAnchorPos, activeSlideIndex, playerOpenIndex]);
 
-  // Warm upcoming poster thumbnails cleanly without opening duplicate competing <video> decoders
+  // Warm upcoming feed video heads + poster thumbnails sequentially once active video is playing smoothly
   useEffect(() => {
     if (playerOpenIndex !== null || filteredVideoItems.length === 0) return;
     const activeFeedVideo = filteredVideoItems[activeFeedAnchorPos];
@@ -484,9 +497,12 @@ export const VideosView: React.FC<VideosViewProps> = ({
       preloadUnlocked;
     if (!anchorReady) return;
 
-    filteredVideoItems
-      .slice(activeFeedAnchorPos + 1, activeFeedAnchorPos + 3)
-      .forEach((v) => warmMediaImage(v.thumbnailUrl));
+    const upcoming = filteredVideoItems.slice(activeFeedAnchorPos + 1, activeFeedAnchorPos + 3);
+    if (upcoming.length > 0) {
+      warmUpcomingVideos(
+        upcoming.map((v) => ({ videoUrl: v.videoUrl, posterUrl: v.thumbnailUrl }))
+      );
+    }
   }, [playerOpenIndex, filteredVideoItems, activeFeedAnchorPos, readyVideoIds, preloadUnlocked]);
 
   const commentsByVideoId = useMemo(() => {
@@ -594,9 +610,12 @@ export const VideosView: React.FC<VideosViewProps> = ({
       preloadUnlocked;
     if (!currentReady) return;
 
-    filteredVideos
-      .slice(activeSlideIndex + 1, activeSlideIndex + 3)
-      .forEach((v) => warmMediaImage(v.thumbnailUrl));
+    const upcoming = filteredVideos.slice(activeSlideIndex + 1, activeSlideIndex + 3);
+    if (upcoming.length > 0) {
+      warmUpcomingVideos(
+        upcoming.map((v) => ({ videoUrl: v.videoUrl, posterUrl: v.thumbnailUrl }))
+      );
+    }
   }, [playerOpenIndex, activeSlideIndex, filteredVideos, onRecordView, readyVideoIds, preloadUnlocked]);
 
   const handleFastDownload = async (video: VideoPost) => {
@@ -875,6 +894,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
       URL.revokeObjectURL(preparedVideo.previewUrl);
       URL.revokeObjectURL(preparedVideo.thumbnailPreviewUrl);
     }
+    setPreparingVideo(false);
     setPreparedVideo(null);
     setMediaStatus('');
     setUploadPercent(null);
@@ -945,6 +965,8 @@ export const VideosView: React.FC<VideosViewProps> = ({
     setErrorMsg('');
     clearVideoSelection(false);
     const token = ++videoSelectionTokenRef.current;
+    setPreparingVideo(true);
+    setMediaStatus('Vérification de la vidéo (30 s · 15 Mo max)...');
 
     try {
       const result = await inspectAndPrepareVideo(
@@ -959,6 +981,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
         URL.revokeObjectURL(result.thumbnailPreviewUrl);
         return;
       }
+      setPreparingVideo(false);
       setPreparedVideo(result);
       setDuration(result.durationLabel);
 
@@ -989,15 +1012,21 @@ export const VideosView: React.FC<VideosViewProps> = ({
               setMediaStatus(`Vidéo prête · ${result.durationLabel} (${sizeLabel})`);
             }
           })
-          .catch(() => {
+          .catch((err) => {
             if (
               videoSelectionTokenRef.current === token &&
               videoPreuploadRef.current === controller &&
               !controller.isAborted()
             ) {
-              setMediaStatus(
-                `Vidéo prête à envoyer · ${result.durationLabel} (${formatFileSize(result.videoBlob.size)})`
-              );
+              const msg = err instanceof Error ? err.message : '';
+              if (msg.includes('Impossible de couper') || msg.includes('dépasse la limite')) {
+                setErrorMsg(msg);
+                setMediaStatus('');
+              } else {
+                setMediaStatus(
+                  `Vidéo prête à envoyer · ${result.durationLabel} (${formatFileSize(result.videoBlob.size)})`
+                );
+              }
               setUploadPercent(null);
             }
           });
@@ -1008,6 +1037,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
       }
     } catch (err) {
       if (videoSelectionTokenRef.current === token) {
+        setPreparingVideo(false);
         setErrorMsg(err instanceof Error ? err.message : 'Erreur lors de la préparation vidéo.');
         setMediaStatus('');
       }
@@ -1048,7 +1078,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
         return;
       }
     } else if (!preparedVideo) {
-      setErrorMsg('Veuillez sélectionner une vidéo (coupée à 30 s · max 20 Mo) avant de publier.');
+      setErrorMsg('Veuillez sélectionner une vidéo (coupée à 30 s · max 15 Mo) avant de publier.');
       return;
     }
 
@@ -1492,51 +1522,40 @@ export const VideosView: React.FC<VideosViewProps> = ({
               }
             }}
           >
-            {(() => {
-              const feedVideoPos = videoIndexById.get(video.id) ?? -1;
-              const relOffset = feedVideoPos >= 0 ? feedVideoPos - activeFeedAnchorPos : 99;
-              const prevFeedVideo =
-                relOffset > 0 && feedVideoPos > 0
-                  ? filteredVideoItems[feedVideoPos - 1]
-                  : undefined;
-              const prevFeedReady =
-                !prevFeedVideo ||
-                readyVideoIds.has(prevFeedVideo.id) ||
-                preloadUnlocked;
-              const shouldAttachFeed = relOffset === 0 || relOffset === 1;
-              const shouldPreloadAutoFeed =
-                relOffset === 0 || (relOffset === 1 && prevFeedReady);
-
-              return (
-                <OptimizedVideo
-                  src={video.videoUrl}
-                  poster={video.thumbnailUrl}
-                  controls={false}
-                  muted={!isInlineUnmuted}
-                  loop
-                  playsInline
-                  autoPlayWhenVisible
-                  forceAttachSrc={shouldAttachFeed}
-                  preloadMode={shouldPreloadAutoFeed ? 'auto' : 'metadata'}
-                  paused={playerOpenIndex !== null || isInlinePaused}
-                  threshold={0.55}
-                  rootMargin="1800px 0px"
-                  skeletonLabel="Chargement vidéo..."
-                  ariaLabel={`Vidéo : ${video.title}`}
-                  onVisibilityChange={(visible) => {
-                    if (visible) {
-                      setActiveFeedVideoId(video.id);
-                    }
-                  }}
-                  onPlaybackReady={() => markVideoReady(video.id)}
-                  onAutoMute={() => {
-                    setInlineUnmutedId((curr) => (curr === video.id ? null : curr));
-                  }}
-                  containerClassName="relative w-full h-[320px] sm:h-[420px] bg-black"
-                  className="w-full h-full object-contain bg-black"
-                />
-              );
-            })()}
+            <OptimizedVideo
+              src={video.videoUrl}
+              poster={video.thumbnailUrl}
+              controls={false}
+              muted={!isInlineUnmuted}
+              loop
+              playsInline
+              autoPlayWhenVisible
+              forceAttachSrc={false}
+              preloadMode={
+                activeFeedVideoId === video.id && playerOpenIndex === null && !isInlinePaused
+                  ? 'auto'
+                  : 'metadata'
+              }
+              paused={playerOpenIndex !== null || isInlinePaused}
+              threshold={0.65}
+              rootMargin="450px 0px"
+              releaseMargin="1100px 0px"
+              skeletonLabel="Mise en tampon..."
+              ariaLabel={`Vidéo : ${video.title}`}
+              onVisibilityChange={(visible) => {
+                if (visible) {
+                  setActiveFeedVideoId(video.id);
+                } else {
+                  setActiveFeedVideoId((curr) => (curr === video.id ? null : curr));
+                }
+              }}
+              onPlaybackReady={() => markVideoReady(video.id)}
+              onAutoMute={() => {
+                setInlineUnmutedId((curr) => (curr === video.id ? null : curr));
+              }}
+              containerClassName="relative w-full h-[320px] sm:h-[420px] bg-black"
+              className="w-full h-full object-contain bg-black"
+            />
 
             {isInlinePaused && (
               <div className="absolute inset-0 flex items-center justify-center bg-black/25 pointer-events-none">
@@ -1546,8 +1565,8 @@ export const VideosView: React.FC<VideosViewProps> = ({
               </div>
             )}
 
-            <div className="absolute bottom-3 right-3 z-20 flex items-center gap-2">
-              <span className="px-2 py-1 rounded-lg bg-black/70 text-white text-[11px] font-semibold tabular-nums pointer-events-none">
+            <div className="absolute bottom-3 right-3 z-20 flex items-center gap-2 pointer-events-none">
+              <span className="px-2 py-1 rounded-lg bg-black/70 text-white text-[11px] font-semibold tabular-nums">
                 {video.duration}
               </span>
               <button
@@ -1561,7 +1580,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                     setInlinePausedById((prev) => ({ ...prev, [video.id]: false }));
                   }
                 }}
-                className="w-9 h-9 rounded-full bg-black/70 hover:bg-black/90 border border-white/20 text-white flex items-center justify-center cursor-pointer"
+                className="pointer-events-auto touch-manipulation w-10 h-10 rounded-full bg-black/75 hover:bg-black/90 border border-white/25 text-white flex items-center justify-center cursor-pointer shadow-md"
                 aria-label={isInlineUnmuted ? 'Couper le son' : 'Activer le son'}
                 title={isInlineUnmuted ? 'Couper le son' : 'Activer le son'}
               >
@@ -1577,7 +1596,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                   e.stopPropagation();
                   openVideoAt(idx);
                 }}
-                className="h-9 px-2.5 rounded-full bg-black/70 hover:bg-black/90 border border-white/20 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                className="pointer-events-auto touch-manipulation h-10 px-3 rounded-full bg-black/75 hover:bg-black/90 border border-white/25 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shadow-md"
                 aria-label="Ouvrir en mode Reels"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
@@ -2768,7 +2787,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
               Publier sur FJ Cameroun
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              Publiez un texte ou une annonce, partagez vos interventions en vidéo (coupée automatiquement à 30 s · 20 Mo max), jusqu&apos;à 5 photos de chantier ou matériel, ou une story 24 h visible partout au Cameroun.
+              Publiez un texte ou une annonce, partagez vos interventions en vidéo (coupée automatiquement à 30 s · 15 Mo max), jusqu&apos;à 5 photos de chantier ou matériel, ou une story 24 h visible partout au Cameroun.
             </p>
           </div>
         </aside>
@@ -2833,7 +2852,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                   Publier une vidéo
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-300">
-                  Démonstration ou chantier (coupe auto à 30 s · 20 Mo max)
+                  Démonstration ou chantier (coupe auto à 30 s · 15 Mo max)
                 </p>
               </div>
             </button>
@@ -2936,6 +2955,15 @@ export const VideosView: React.FC<VideosViewProps> = ({
                 `Bonjour ${video.authorName}, je vous écris suite à votre vidéo « ${video.title} » sur FJ Cameroun.`
               );
 
+              const activeSlideVideo = filteredVideos[activeSlideIndex];
+              const currentSlideReady = Boolean(
+                activeSlideVideo &&
+                  (readyVideoIds.has(activeSlideVideo.id) ||
+                    preloadUnlocked ||
+                    !sanitizeMediaUrl(activeSlideVideo.videoUrl))
+              );
+              const isNextReadyToBuffer = idx === activeSlideIndex + 1 && currentSlideReady;
+
               return (
                 <section
                   key={video.id}
@@ -2960,54 +2988,38 @@ export const VideosView: React.FC<VideosViewProps> = ({
                         }));
                       }}
                     >
-                      {(() => {
-                        const relSlideOffset = idx - activeSlideIndex;
-                        const prevSlide =
-                          relSlideOffset > 0 && idx > 0
-                            ? filteredVideos[idx - 1]
-                            : undefined;
-                        const prevSlideReady =
-                          !prevSlide ||
-                          !sanitizeMediaUrl(prevSlide.videoUrl) ||
-                          readyVideoIds.has(prevSlide.id) ||
-                          preloadUnlocked;
-                        const shouldForceAttachSlide =
-                          relSlideOffset === 0 || relSlideOffset === 1;
-                        const shouldPreloadAutoSlide =
-                          relSlideOffset === 0 || (relSlideOffset === 1 && prevSlideReady);
-
-                        return (
-                          <OptimizedVideo
-                            videoRef={(el) => {
-                              videoRefs.current[video.id] = el;
-                            }}
-                            src={video.videoUrl}
-                            poster={video.thumbnailUrl}
-                            controls={false}
-                            loop
-                            playsInline
-                            muted={muted}
-                            paused={idx !== activeSlideIndex || isPaused}
-                            autoPlayWhenVisible={idx === activeSlideIndex && !isPaused}
-                            forceAttachSrc={shouldForceAttachSlide}
-                            preloadMode={shouldPreloadAutoSlide ? 'auto' : 'metadata'}
-                            threshold={0.6}
-                            rootMargin="1800px 0px"
-                            skeletonLabel="Chargement de la vidéo..."
-                            ariaLabel={video.title}
-                            onPlaybackReady={() => markVideoReady(video.id)}
-                            onAutoMute={() => setMuted(true)}
-                            onVisibilityChange={(visible) => {
-                              if (Date.now() < ignoreVisibilityUntilRef.current) return;
-                              if (visible && idx !== activeSlideIndex) {
-                                setActiveSlideIndex(idx);
-                              }
-                            }}
-                            containerClassName="relative w-full h-full flex items-center justify-center bg-black"
-                            className="w-full h-full object-contain bg-black"
-                          />
-                        );
-                      })()}
+                        <OptimizedVideo
+                          videoRef={(el) => {
+                            videoRefs.current[video.id] = el;
+                          }}
+                          src={video.videoUrl}
+                          poster={video.thumbnailUrl}
+                          controls={false}
+                          loop
+                          playsInline
+                          muted={muted}
+                          paused={idx !== activeSlideIndex || isPaused}
+                          autoPlayWhenVisible={idx === activeSlideIndex && !isPaused}
+                          forceAttachSrc={idx === activeSlideIndex || isNextReadyToBuffer}
+                          preloadMode={
+                            idx === activeSlideIndex || isNextReadyToBuffer ? 'auto' : 'metadata'
+                          }
+                          threshold={0.65}
+                          rootMargin="900px 0px"
+                          releaseMargin="1600px 0px"
+                          skeletonLabel="Mise en tampon..."
+                          ariaLabel={video.title}
+                          onPlaybackReady={() => markVideoReady(video.id)}
+                          onAutoMute={() => setMuted(true)}
+                          onVisibilityChange={(visible) => {
+                            if (Date.now() < ignoreVisibilityUntilRef.current) return;
+                            if (visible && idx !== activeSlideIndex) {
+                              setActiveSlideIndex(idx);
+                            }
+                          }}
+                          containerClassName="relative w-full h-full flex items-center justify-center bg-black"
+                          className="w-full h-full object-contain bg-black"
+                        />
                       {muted && idx === activeSlideIndex && (
                         <button
                           type="button"
@@ -3748,7 +3760,16 @@ export const VideosView: React.FC<VideosViewProps> = ({
 
                     {/* Facebook-style Video Dropzone / Preview Card */}
                     <div className="bg-slate-50 border border-slate-200 dark:bg-[#152B56] dark:border-white/15 rounded-2xl p-3 space-y-2.5">
-                      {!preparedVideo ? (
+                      {preparingVideo ? (
+                        <div className="w-full min-h-[120px] px-4 py-5 rounded-xl bg-white dark:bg-[#102145] border border-blue-200 dark:border-blue-400/30 flex flex-col items-center justify-center gap-2.5 text-center">
+                          <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                            {mediaStatus || 'Analyse & compression vidéo (30 s · 15 Mo max)...'}
+                          </span>
+                          <div className="w-full max-w-xs h-2 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+                            <div className="h-full w-1/2 bg-[#2563EB] dark:bg-blue-400 animate-pulse rounded-full" />
+                          </div>
+                        </div>
+                      ) : !preparedVideo ? (
                         <label className="w-full min-h-[120px] px-4 py-5 rounded-xl bg-white hover:bg-blue-50/70 border-2 border-dashed border-slate-300 hover:border-blue-400 dark:bg-[#102145] dark:hover:bg-[#193368] dark:border-white/20 flex flex-col items-center justify-center gap-2 text-center cursor-pointer transition-colors">
                           <span className="w-11 h-11 rounded-full bg-blue-100 text-[#2563EB] dark:bg-blue-500/20 dark:text-blue-300 flex items-center justify-center">
                             <Film className="w-5 h-5" />
@@ -3757,7 +3778,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                             Ajouter une vidéo
                           </span>
                           <span className="text-[11px] text-slate-500 dark:text-slate-300">
-                            Galerie, caméra ou fichiers · MP4, MOV, WebM, MKV (coupe auto à 30 s · max 20 Mo)
+                            Galerie, caméra ou fichiers · MP4 720p auto (coupe auto à 30 s · max 15 Mo)
                           </span>
                           <input
                             type="file"
@@ -3786,8 +3807,20 @@ export const VideosView: React.FC<VideosViewProps> = ({
                                 controls
                                 playsInline
                                 preload="metadata"
+                                onTimeUpdate={(ev) => {
+                                  if (ev.currentTarget.currentTime >= MAX_VIDEO_DURATION_SECONDS) {
+                                    ev.currentTarget.pause();
+                                    ev.currentTarget.currentTime = 0;
+                                  }
+                                }}
                                 className="w-full max-h-56 rounded-xl bg-black"
                               />
+                            )}
+                            {(preparedVideo.wasTrimmed ||
+                              preparedVideo.originalSizeBytes > 15 * 1024 * 1024) && (
+                              <span className="absolute top-2 left-2 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-semibold pointer-events-none">
+                                Coupée auto à {preparedVideo.durationLabel} (≤ 15 Mo)
+                              </span>
                             )}
                             <button
                               type="button"

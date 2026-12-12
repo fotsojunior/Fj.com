@@ -1,13 +1,13 @@
 import { uploadBlobToFjTechMedia } from './supabase';
 import { warmUpcomingVideos } from './videoPreloader';
 
-export const MAX_VIDEO_OUTPUT_BYTES = 20 * 1024 * 1024; // 20 Mo max après découpe/compression
+export const MAX_VIDEO_OUTPUT_BYTES = 15 * 1024 * 1024; // 15 Mo max après découpe/compression
 export const MAX_VIDEO_INPUT_BYTES = 35 * 1024 * 1024; // 35 Mo seuil d'entrée standard
-export const MAX_VIDEO_RAW_INPUT_BYTES = 200 * 1024 * 1024; // 200 Mo max brut avant découpe/compression auto
+export const MAX_VIDEO_RAW_INPUT_BYTES = 500 * 1024 * 1024; // 500 Mo max brut avant découpe/compression auto
 export const MAX_VIDEO_DURATION_SECONDS = 30; // 30 secondes max
 export const MAX_VIDEO_HEIGHT = 720; // 720p max
 export const TARGET_VIDEO_FPS = 30; // Jusqu'à 30 fps pour préserver la fluidité naturelle
-export const TARGET_VIDEO_BITRATE_BPS = 1_000_000; // ~1 Mbps : fluide sur mobile et sans saccade
+export const TARGET_VIDEO_BITRATE_BPS = 720_000; // ~720 kbps : démarrage rapide et lecture fluide 3G/4G mobile
 
 let activeMediaUploadCount = 0;
 const activeUploadListeners = new Set<(count: number) => void>();
@@ -284,7 +284,7 @@ async function extractVideoMetadataAndThumb(file: File): Promise<{
         window.clearTimeout(metaTimer);
         resolve(ok);
       };
-      const metaTimer = window.setTimeout(() => finish(false), 3200);
+      const metaTimer = window.setTimeout(() => finish(false), 7000);
       video.onloadedmetadata = () => finish(true);
       video.onerror = () => finish(false);
       video.src = objectUrl;
@@ -392,7 +392,7 @@ export async function inspectAndPrepareVideo(
 
   if (file.size > MAX_VIDEO_RAW_INPUT_BYTES) {
     throw new Error(
-      `Cette vidéo pèse ${formatFileSize(file.size)}, ce qui dépasse la limite brute maximale de 200 Mo.`
+      `Cette vidéo pèse ${formatFileSize(file.size)}, ce qui dépasse la limite brute maximale de 500 Mo.`
     );
   }
 
@@ -413,7 +413,7 @@ export async function inspectAndPrepareVideo(
 
   if (needsTrim && needsWeightReduction) {
     onStatus?.(
-      `Vidéo (${formatDurationLabel(durationSeconds)} · ${formatFileSize(file.size)}) → découpe auto à ${effectiveMaxDuration} s & ≤ 20 Mo...`
+      `Vidéo (${formatDurationLabel(durationSeconds)} · ${formatFileSize(file.size)}) → découpe auto à ${effectiveMaxDuration} s & ≤ 15 Mo...`
     );
   } else if (needsTrim) {
     onStatus?.(
@@ -421,7 +421,7 @@ export async function inspectAndPrepareVideo(
     );
   } else if (needsWeightReduction) {
     onStatus?.(
-      `Vidéo de ${formatFileSize(file.size)} → compression auto ≤ 20 Mo...`
+      `Vidéo de ${formatFileSize(file.size)} → compression auto ≤ 15 Mo...`
     );
   }
 
@@ -464,6 +464,40 @@ function isWithin720p(width: number, height: number): boolean {
   return Math.min(width, height) <= MAX_VIDEO_HEIGHT && Math.max(width, height) <= 1280;
 }
 
+async function hasFastStartMoov(blob: Blob): Promise<boolean> {
+  try {
+    const headSize = Math.min(blob.size, 131_072);
+    if (headSize < 16) return false;
+    const buf = new Uint8Array(await blob.slice(0, headSize).arrayBuffer());
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    let offset = 0;
+    while (offset + 8 <= buf.byteLength) {
+      const boxSize32 = view.getUint32(offset, false);
+      const type = String.fromCharCode(
+        buf[offset + 4],
+        buf[offset + 5],
+        buf[offset + 6],
+        buf[offset + 7]
+      );
+      if (type === 'moov') return true;
+      if (type === 'mdat') return false;
+      let step = boxSize32;
+      if (boxSize32 === 1 && offset + 16 <= buf.byteLength) {
+        const hi = view.getUint32(offset + 8, false);
+        const lo = view.getUint32(offset + 12, false);
+        step = hi * 4294967296 + lo;
+      } else if (boxSize32 === 0) {
+        break;
+      }
+      if (!Number.isFinite(step) || step < 8) break;
+      offset += step;
+    }
+  } catch {
+    // ignore box parse failures
+  }
+  return false;
+}
+
 function isVideoAlreadyCompact(
   blob: Blob,
   mimeType: string,
@@ -471,21 +505,23 @@ function isVideoAlreadyCompact(
   height: number,
   durationSeconds: number,
   originalDurationSeconds: number,
-  maxDurationSeconds: number
+  maxDurationSeconds: number,
+  fastStartReady: boolean
 ): boolean {
   if (blob.size > MAX_VIDEO_OUTPUT_BYTES) return false;
   if (durationSeconds <= 0 || durationSeconds > maxDurationSeconds + 0.1) return false;
   if (originalDurationSeconds > maxDurationSeconds + 0.1) return false;
   const isMp4 = mimeType === 'video/mp4';
   if (!isMp4 || !isWithin720p(width, height)) return false;
-  if (blob.size <= 1.2 * 1024 * 1024) {
+  if (!fastStartReady && blob.size > 750 * 1024) return false;
+  if (blob.size <= 1.0 * 1024 * 1024) {
     return true;
   }
   const estimatedBitrate = durationSeconds > 0 ? (blob.size * 8) / durationSeconds : 0;
-  return estimatedBitrate > 0 && estimatedBitrate <= 1_250_000 && blob.size <= 4 * 1024 * 1024;
+  return estimatedBitrate > 0 && estimatedBitrate <= 950_000 && blob.size <= 3.5 * 1024 * 1024;
 }
 
-function computeTargetVideoBps(clipSeconds: number, maxOutputBytes = 18.5 * 1024 * 1024): number {
+function computeTargetVideoBps(clipSeconds: number, maxOutputBytes = 14 * 1024 * 1024): number {
   const safeSeconds = Math.max(1, clipSeconds);
   const maxVideoBps = Math.floor((maxOutputBytes * 8) / safeSeconds) - 100_000;
   return Math.max(300_000, Math.min(TARGET_VIDEO_BITRATE_BPS, maxVideoBps));
@@ -498,10 +534,12 @@ async function compressVideoViaCanvasFallback(
   signal?: AbortSignal,
   maxDurationSeconds: number = prepared.maxDurationSeconds ?? MAX_VIDEO_DURATION_SECONDS,
   bitrateCap?: number,
-  maxShortEdge = MAX_VIDEO_HEIGHT
-): Promise<{ blob: Blob; mimeType: string } | null> {
+  maxShortEdge = MAX_VIDEO_HEIGHT,
+  forceAttempt = false,
+  passDepth = 0
+): Promise<{ blob: Blob; mimeType: string; durationSeconds: number } | null> {
   if (signal?.aborted) throw createAbortError();
-  if (typeof MediaRecorder === 'undefined' || prepared.previewPlayable === false) {
+  if (typeof MediaRecorder === 'undefined' || (!forceAttempt && prepared.previewPlayable === false)) {
     return null;
   }
 
@@ -612,7 +650,7 @@ async function compressVideoViaCanvasFallback(
 
     streamToStop = new MediaStream(tracks);
     const chunks: BlobPart[] = [];
-    const targetVideoBps = Math.min(bitrateCap ?? computeTargetVideoBps(totalDur), 1_000_000);
+    const targetVideoBps = Math.min(bitrateCap ?? computeTargetVideoBps(totalDur), TARGET_VIDEO_BITRATE_BPS);
     recorder = new MediaRecorder(streamToStop, {
       mimeType: chosenMime,
       videoBitsPerSecond: targetVideoBps,
@@ -624,8 +662,8 @@ async function compressVideoViaCanvasFallback(
 
     onStatus?.(
       needsTrim
-        ? `Découpe à ${effectiveMaxDur} s & compression...`
-        : 'Compression vidéo 720p (24 fps)...'
+        ? `Découpe à ${effectiveMaxDur} s & compression MP4...`
+        : 'Compression vidéo MP4 720p...'
     );
 
     const blobPromise = new Promise<Blob>((resolve, reject) => {
@@ -743,28 +781,55 @@ async function compressVideoViaCanvasFallback(
     const outMime = chosenMime.split(';')[0];
     if (outBlob.size <= 0) return null;
 
-    if (outBlob.size > MAX_VIDEO_OUTPUT_BYTES && !bitrateCap) {
+    if (outBlob.size > MAX_VIDEO_OUTPUT_BYTES && passDepth < 2) {
+      if (passDepth === 0) {
+        return compressVideoViaCanvasFallback(
+          prepared,
+          onProgress,
+          onStatus,
+          signal,
+          effectiveMaxDur,
+          Math.min(650_000, computeTargetVideoBps(totalDur, 11 * 1024 * 1024)),
+          540,
+          forceAttempt,
+          1
+        );
+      }
+      const shortenedDur = Math.max(
+        3,
+        Math.floor(totalDur * ((12.5 * 1024 * 1024) / Math.max(1, outBlob.size)))
+      );
+      onStatus?.(`Coupe supplémentaire à ${shortenedDur} s pour rester sous 15 Mo...`);
       return compressVideoViaCanvasFallback(
         prepared,
         onProgress,
         onStatus,
         signal,
-        effectiveMaxDur,
-        Math.min(800_000, computeTargetVideoBps(totalDur, 14 * 1024 * 1024)),
-        540
+        shortenedDur,
+        450_000,
+        480,
+        forceAttempt,
+        2
       );
     }
 
     if (
       !needsTrim &&
       !needsWeightCap &&
+      sourceDur > 0 &&
+      sourceDur <= effectiveMaxDur + 0.1 &&
+      prepared.videoBlob.size <= MAX_VIDEO_OUTPUT_BYTES &&
       prepared.videoMimeType === 'video/mp4' &&
       isWithin720p(vw, vh) &&
       outBlob.size >= prepared.videoBlob.size * 0.96
     ) {
       return null;
     }
-    return { blob: outBlob, mimeType: outMime };
+    return {
+      blob: outBlob,
+      mimeType: outMime,
+      durationSeconds: Math.max(1, Math.min(effectiveMaxDur, Math.round(totalDur))),
+    };
   } catch (err) {
     if (signal?.aborted || isUploadAbortError(err)) throw createAbortError();
     return null;
@@ -801,11 +866,13 @@ async function compressVideoInBrowser(
   onStatus?: (status: string) => void,
   signal?: AbortSignal,
   maxDurationSeconds: number = prepared.maxDurationSeconds ?? MAX_VIDEO_DURATION_SECONDS
-): Promise<{ blob: Blob; mimeType: string } | null> {
+): Promise<{ blob: Blob; mimeType: string; durationSeconds: number } | null> {
   if (signal?.aborted) throw createAbortError();
 
   const effectiveMaxDuration = Math.min(MAX_VIDEO_DURATION_SECONDS, Math.max(1, maxDurationSeconds));
   const origDur = prepared.originalDurationSeconds ?? prepared.durationSeconds ?? 0;
+  const fastStartReady =
+    prepared.videoMimeType === 'video/mp4' ? await hasFastStartMoov(prepared.videoBlob) : false;
 
   if (
     isVideoAlreadyCompact(
@@ -815,7 +882,8 @@ async function compressVideoInBrowser(
       prepared.height,
       prepared.durationSeconds,
       origDur,
-      effectiveMaxDuration
+      effectiveMaxDuration,
+      fastStartReady
     )
   ) {
     return null;
@@ -868,10 +936,10 @@ async function compressVideoInBrowser(
 
       onStatus?.(
         needsTrim
-          ? `Découpe à ${Math.round(passConfig.trimEnd)} s & compression 720p...`
+          ? `Découpe à ${Math.round(passConfig.trimEnd)} s & compression MP4 720p...`
           : needsWeightCap
-            ? 'Compression vidéo ≤ 20 Mo...'
-            : 'Compression vidéo 720p (24 fps)...'
+            ? 'Compression vidéo MP4 ≤ 15 Mo...'
+            : 'Compression vidéo MP4 720p...'
       );
 
       const displayW = (await videoTrack.getDisplayWidth()) || prepared.width || 640;
@@ -893,7 +961,7 @@ async function compressVideoInBrowser(
       const targetFps = sourceFps > TARGET_VIDEO_FPS + 2 ? TARGET_VIDEO_FPS : undefined;
       const targetVideoBps = Math.min(
         passConfig.bitrateCap,
-        computeTargetVideoBps(clipSeconds, 18.5 * 1024 * 1024)
+        computeTargetVideoBps(clipSeconds, 14 * 1024 * 1024)
       );
 
       const videoQuality = new mb.Quality({
@@ -948,13 +1016,14 @@ async function compressVideoInBrowser(
         target,
       });
 
+      const effectiveClipEnd =
+        trackDuration > 0 ? Math.min(passConfig.trimEnd, trackDuration) : passConfig.trimEnd;
+
       conversion = await mb.Conversion.init({
         input,
         output,
         tracks: 'primary',
-        ...(needsTrim || trackDuration <= 0
-          ? { trim: { start: 0, end: passConfig.trimEnd } }
-          : {}),
+        trim: { start: 0, end: effectiveClipEnd },
         showWarnings: false,
         video: {
           codec: videoCodec,
@@ -962,7 +1031,7 @@ async function compressVideoInBrowser(
           height: targetH,
           fit: 'contain',
           ...(targetFps ? { frameRate: targetFps } : {}),
-          keyFrameInterval: 2,
+          keyFrameInterval: 1,
           quality: videoQuality,
           hardwareAcceleration: 'prefer-hardware',
           forceTranscode: true,
@@ -1027,12 +1096,12 @@ async function compressVideoInBrowser(
 
         watchdogTimer = window.setInterval(() => {
           const now = Date.now();
-          const inactivityLimit = reachedEndAt > 0 ? 4_000 : 8_000;
-          const postEndExceeded = reachedEndAt > 0 && now - reachedEndAt > 4_500;
+          const inactivityLimit = reachedEndAt > 0 ? 6_000 : 15_000;
+          const postEndExceeded = reachedEndAt > 0 && now - reachedEndAt > 6_500;
           if (
             postEndExceeded ||
             now - lastProgressAt > inactivityLimit ||
-            now - compressionStartedAt > 45_000
+            now - compressionStartedAt > 120_000
           ) {
             watchdogTimedOut = true;
             void activeConversion.cancel().catch(() => {});
@@ -1059,7 +1128,7 @@ async function compressVideoInBrowser(
 
       const buffer = target.buffer;
       if (!buffer || buffer.byteLength === 0) {
-        return { status: 'keepOriginal' };
+        return { status: 'fallback' };
       }
 
       const compressedBlob = new Blob([buffer], { type: 'video/mp4' });
@@ -1067,6 +1136,9 @@ async function compressVideoInBrowser(
       if (
         !needsTrim &&
         !needsWeightCap &&
+        trackDuration > 0 &&
+        trackDuration <= effectiveMaxDuration + 0.1 &&
+        prepared.videoBlob.size <= MAX_VIDEO_OUTPUT_BYTES &&
         isMp4OrMov &&
         isWithin720p(displayW, displayH) &&
         compressedBlob.size >= prepared.videoBlob.size * 0.96
@@ -1111,12 +1183,16 @@ async function compressVideoInBrowser(
   }
 
   if (pass1.blob.size <= MAX_VIDEO_OUTPUT_BYTES) {
-    return { blob: pass1.blob, mimeType: 'video/mp4' };
+    return {
+      blob: pass1.blob,
+      mimeType: 'video/mp4',
+      durationSeconds: Math.max(1, Math.min(effectiveMaxDuration, Math.round(pass1.clipSeconds))),
+    };
   }
 
-  // Pass 2: if output still exceeds 20 Mo (e.g. VBR overshoot on hardware encoder), tighten bitrate & 540p
-  onStatus?.('Réduction supplémentaire sous 20 Mo...');
-  const tighterBps = Math.min(700_000, computeTargetVideoBps(pass1.clipSeconds, 14 * 1024 * 1024));
+  // Pass 2: if output still exceeds 15 Mo (e.g. VBR overshoot on hardware encoder), tighten bitrate & 540p
+  onStatus?.('Réduction supplémentaire sous 15 Mo...');
+  const tighterBps = Math.min(650_000, computeTargetVideoBps(pass1.clipSeconds, 11 * 1024 * 1024));
   const pass2 = await runMediabunnyPass({
     maxShortEdge: 540,
     bitrateCap: tighterBps,
@@ -1125,30 +1201,63 @@ async function compressVideoInBrowser(
   });
 
   if (pass2.status === 'ok' && pass2.blob.size <= MAX_VIDEO_OUTPUT_BYTES) {
-    return { blob: pass2.blob, mimeType: 'video/mp4' };
+    return {
+      blob: pass2.blob,
+      mimeType: 'video/mp4',
+      durationSeconds: Math.max(1, Math.min(effectiveMaxDuration, Math.round(pass2.clipSeconds))),
+    };
   }
 
-  // Pass 3: proportional trim so output is strictly <= 20 Mo if encoder ignored bitrate ceiling
+  // Pass 3: proportional trim so output is strictly <= 15 Mo if encoder ignored bitrate ceiling
   const referenceSize = pass2.status === 'ok' ? pass2.blob.size : pass1.blob.size;
   const shortenedEnd = Math.max(
     4,
-    Math.floor(pass1.clipSeconds * ((18 * 1024 * 1024) / Math.max(1, referenceSize)))
+    Math.floor(pass1.clipSeconds * ((13 * 1024 * 1024) / Math.max(1, referenceSize)))
   );
   if (shortenedEnd < pass1.clipSeconds) {
+    onStatus?.(`Coupe auto à ${shortenedEnd} s pour rester sous 15 Mo...`);
     const pass3 = await runMediabunnyPass({
       maxShortEdge: 540,
       bitrateCap: tighterBps,
       audioBitrate: 64_000,
       trimEnd: shortenedEnd,
     });
-    if (pass3.status === 'ok' && pass3.blob.size <= MAX_VIDEO_OUTPUT_BYTES) {
-      return { blob: pass3.blob, mimeType: 'video/mp4' };
+    if (pass3.status === 'ok') {
+      if (pass3.blob.size <= MAX_VIDEO_OUTPUT_BYTES) {
+        return {
+          blob: pass3.blob,
+          mimeType: 'video/mp4',
+          durationSeconds: Math.max(1, Math.min(effectiveMaxDuration, Math.round(pass3.clipSeconds))),
+        };
+      }
+      // Pass 4: emergency cut at 480p / 420 kbps if hardware VBR still overshot 15 Mo
+      const emergencyEnd = Math.max(
+        3,
+        Math.floor(shortenedEnd * ((11.5 * 1024 * 1024) / Math.max(1, pass3.blob.size)))
+      );
+      onStatus?.(`Coupe finale à ${emergencyEnd} s (≤ 15 Mo)...`);
+      const pass4 = await runMediabunnyPass({
+        maxShortEdge: 480,
+        bitrateCap: 420_000,
+        audioBitrate: 64_000,
+        trimEnd: emergencyEnd,
+      });
+      if (pass4.status === 'ok' && pass4.blob.size <= MAX_VIDEO_OUTPUT_BYTES) {
+        return {
+          blob: pass4.blob,
+          mimeType: 'video/mp4',
+          durationSeconds: Math.max(1, Math.min(effectiveMaxDuration, Math.round(pass4.clipSeconds))),
+        };
+      }
     }
   }
 
+  const bestBlob =
+    pass2.status === 'ok' && pass2.blob.size < pass1.blob.size ? pass2.blob : pass1.blob;
   return {
-    blob: pass2.status === 'ok' && pass2.blob.size < pass1.blob.size ? pass2.blob : pass1.blob,
+    blob: bestBlob,
     mimeType: 'video/mp4',
+    durationSeconds: Math.max(1, Math.min(effectiveMaxDuration, Math.round(pass1.clipSeconds))),
   };
 }
 
@@ -1187,7 +1296,7 @@ export async function uploadCompressedMedia(
 
 const clientCompressionCache = new WeakMap<
   PreparedVideoResult,
-  { blob: Blob; mimeType: string } | null
+  { blob: Blob; mimeType: string; durationSeconds: number } | null
 >();
 
 export async function uploadPreparedVideoMedia(
@@ -1214,8 +1323,8 @@ export async function uploadPreparedVideoMedia(
       Math.max(1, maxDurationSeconds)
     );
 
-    // Step 1: Trim (max 30s) & compress client-side BEFORE any upload (max 720p, 24 fps, <= 20 Mo)
-    let compressedClient: { blob: Blob; mimeType: string } | null;
+    // Step 1: Trim (max 30s) & compress client-side BEFORE any upload (max 720p, MP4 H.264/AAC, <= 15 Mo)
+    let compressedClient: { blob: Blob; mimeType: string; durationSeconds: number } | null;
     if (clientCompressionCache.has(prepared)) {
       compressedClient = clientCompressionCache.get(prepared) ?? null;
       if (compressedClient) {
@@ -1229,18 +1338,57 @@ export async function uploadPreparedVideoMedia(
         signal,
         effectiveMaxDuration
       );
+
+      // Strict safeguard: if original file exceeded 30s, 15 Mo, or needed MP4/WebM conversion,
+      // force a Canvas fallback attempt rather than ever uploading an uncut oversized original.
+      const originalNeedsCutOrConvert =
+        prepared.wasTrimmed ||
+        prepared.videoBlob.size > MAX_VIDEO_OUTPUT_BYTES ||
+        prepared.durationSeconds <= 0 ||
+        (prepared.originalDurationSeconds || 0) > effectiveMaxDuration + 0.1 ||
+        !['video/mp4', 'video/webm'].includes(prepared.videoMimeType);
+
+      if (!compressedClient && originalNeedsCutOrConvert) {
+        compressedClient = await compressVideoViaCanvasFallback(
+          prepared,
+          emitMonotonic,
+          onStatus,
+          signal,
+          effectiveMaxDuration,
+          undefined,
+          MAX_VIDEO_HEIGHT,
+          true,
+          0
+        );
+      }
       clientCompressionCache.set(prepared, compressedClient);
     }
 
     if (signal?.aborted) throw createAbortError();
 
+    const rawTooLong =
+      !compressedClient &&
+      (prepared.wasTrimmed ||
+        prepared.durationSeconds <= 0 ||
+        (prepared.originalDurationSeconds || 0) > effectiveMaxDuration + 0.1);
+    const rawTooHeavyOrUnsupported =
+      !compressedClient &&
+      (prepared.videoBlob.size > MAX_VIDEO_OUTPUT_BYTES ||
+        !['video/mp4', 'video/webm'].includes(prepared.videoMimeType));
+
+    if (rawTooLong || rawTooHeavyOrUnsupported) {
+      throw new Error(
+        'Impossible de couper et compresser cette vidéo sous 30 s et 15 Mo sur cet appareil. Utilisez un fichier MP4 standard.'
+      );
+    }
+
     const blobToUpload = compressedClient ? compressedClient.blob : prepared.videoBlob;
     const mimeToUpload = compressedClient ? compressedClient.mimeType : prepared.videoMimeType;
     const clientCompressed = Boolean(compressedClient);
 
-    if (blobToUpload.size > MAX_VIDEO_OUTPUT_BYTES && clientCompressed) {
+    if (blobToUpload.size > MAX_VIDEO_OUTPUT_BYTES) {
       throw new Error(
-        `La vidéo compressée pèse ${formatFileSize(blobToUpload.size)}, ce qui dépasse la limite de 20 Mo.`
+        `La vidéo compressée pèse ${formatFileSize(blobToUpload.size)}, ce qui dépasse la limite de 15 Mo.`
       );
     }
 
@@ -1308,7 +1456,10 @@ export async function uploadPreparedVideoMedia(
     const finalSizeBytes = blobToUpload.size;
     const resolvedDuration = Math.min(
       effectiveMaxDuration,
-      Math.max(1, Math.round(prepared.durationSeconds || effectiveMaxDuration))
+      Math.max(
+        1,
+        Math.round(compressedClient?.durationSeconds ?? prepared.durationSeconds ?? effectiveMaxDuration)
+      )
     );
 
     onStatus?.(`Vidéo prête (${formatFileSize(finalSizeBytes)})`);

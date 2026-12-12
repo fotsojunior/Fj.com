@@ -263,7 +263,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   useEffect(() => {
     if (!initialAuthorUid || !activeStory) return;
     setStoryPreloadReadyTick(0);
-    const t = window.setTimeout(() => setStoryPreloadReadyTick(1), 2200);
+    const t = window.setTimeout(() => setStoryPreloadReadyTick(1), 1100);
     return () => window.clearTimeout(t);
   }, [initialAuthorUid, activeStory?.id]);
 
