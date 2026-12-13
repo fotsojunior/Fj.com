@@ -1,5 +1,6 @@
 import {
   authenticateSupabaseRequest,
+  countUnreadUserNotifications,
   deliverPushRows,
   getVapidConfig,
   listUserPushSubscriptions,
@@ -40,6 +41,9 @@ export default async function handler(
       return;
     }
 
+    const unreadCount = await countUnreadUserNotifications(auth.uid, auth.token);
+    const badgeCount = Math.max(1, unreadCount);
+
     const result = await deliverPushRows(
       auth.uid,
       subs,
@@ -49,6 +53,7 @@ export default async function handler(
         body: 'Vous recevrez vos messages, demandes et commentaires en temps réel même lorsque l’application est fermée.',
         url: '/?tab=compte&subtab=requests',
         tag: 'fj-push-test',
+        badgeCount,
         forceShow: true,
       },
       auth.token

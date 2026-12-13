@@ -861,6 +861,11 @@ export async function runDailyReengagementBroadcast(options?: {
     const msg = getReengagementMessage(isConnected);
     const nextCount = sentCount + 1;
 
+    const badgeCount =
+      isConnected && row.user_id
+        ? Math.max(1, await countUnreadUserNotifications(row.user_id))
+        : 1;
+
     try {
       await wp.sendNotification(
         {
@@ -873,6 +878,7 @@ export async function runDailyReengagementBroadcast(options?: {
           body: msg.body,
           url: 'https://www.fj-tech.cc/',
           tag: `fj-reengagement-${nextCount}`,
+          badgeCount,
           forceShow: true,
         }),
         { TTL: 86_400, urgency: 'high' }
@@ -939,6 +945,36 @@ export async function deleteUserPushSubscription(
     method: 'DELETE',
     headers: getSupabaseRestHeaders(userToken),
   }).catch(() => {});
+}
+
+export async function countUnreadUserNotifications(
+  userId: string,
+  userToken?: string
+): Promise<number> {
+  if (!userId || userId.startsWith('dev_')) return 0;
+  try {
+    const resp = await fetch(
+      `${getSupabaseUrl()}/rest/v1/notifications?recipient_uid=eq.${encodeURIComponent(userId)}&read=eq.false&select=id&limit=1`,
+      {
+        method: 'GET',
+        headers: {
+          ...getSupabaseRestHeaders(userToken),
+          Prefer: 'count=exact',
+        },
+      }
+    );
+    if (!resp.ok) return 0;
+    const range = resp.headers.get('content-range') || '';
+    const match = /\/(\d+)$/.exec(range);
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    }
+    const rows = (await resp.json().catch(() => [])) as unknown[];
+    return Array.isArray(rows) ? rows.length : 0;
+  } catch {
+    return 0;
+  }
 }
 
 export async function deliverPushRows(

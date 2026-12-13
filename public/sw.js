@@ -1,5 +1,5 @@
 /* FJ Cameroun Service Worker — Offline Shell Cache + Real-Time Web Push + Daily Re-engagement */
-const CACHE_NAME = 'fj-cameroun-shell-v11';
+const CACHE_NAME = 'fj-cameroun-shell-v12';
 const MAX_SHELL_CACHE_ENTRIES = 80;
 const DB_NAME = 'fj_bg_sync_db';
 const DB_VERSION = 1;
@@ -379,7 +379,45 @@ self.addEventListener('message', (event) => {
     return;
   }
   if (data.type === 'SET_APP_BADGE') {
-    event.waitUntil(applyAppIconBadge(data.count));
+    event.waitUntil(
+      (async () => {
+        const safeCount = await applyAppIconBadge(data.count);
+        try {
+          if (safeCount === 0 && self.registration?.getNotifications) {
+            const existing = await self.registration.getNotifications();
+            existing.forEach((n) => n.close());
+          } else if (
+            safeCount > 0 &&
+            data.ensureOsBadge &&
+            typeof self.navigator?.setAppBadge !== 'function' &&
+            typeof self.Notification !== 'undefined' &&
+            self.Notification.permission === 'granted' &&
+            self.registration?.getNotifications
+          ) {
+            const existing = await self.registration.getNotifications();
+            if (existing.length === 0) {
+              await self.registration.showNotification('FJ-Tech Cameroun', {
+                body:
+                  safeCount === 1
+                    ? 'Vous avez 1 notification non lue.'
+                    : `Vous avez ${safeCount} notifications non lues.`,
+                icon: '/pwa-192x192.png',
+                badge: '/pwa-192x192.png',
+                tag: 'fj-unread-summary',
+                silent: true,
+                renotify: false,
+                data: {
+                  url: '/?tab=compte&subtab=requests',
+                  type: 'summary',
+                },
+              });
+            }
+          }
+        } catch {
+          // ignore notification sync failures
+        }
+      })()
+    );
   }
 });
 
@@ -443,7 +481,15 @@ self.addEventListener('push', (event) => {
         (c) => c.visibilityState === 'visible' && Boolean(c.focused)
       );
 
+      const currentBadge = await readAppBadgeCount();
+      const activeBefore = await self.registration.getNotifications().catch(() => []);
+      const computedNextBadge =
+        typeof payload.badgeCount === 'number' && Number.isFinite(payload.badgeCount)
+          ? Math.max(1, Math.floor(payload.badgeCount))
+          : Math.max(currentBadge + 1, activeBefore.length + 1, 1);
+
       if (hasFocusedVisibleClient && !forceShow) {
+        await applyAppIconBadge(computedNextBadge);
         return;
       }
 
@@ -464,15 +510,12 @@ self.addEventListener('push', (event) => {
         },
       });
 
-      if (!hasFocusedVisibleClient) {
-        const currentBadge = await readAppBadgeCount();
-        const activeNotifications = await self.registration.getNotifications().catch(() => []);
-        const nextBadge =
-          typeof payload.badgeCount === 'number' && Number.isFinite(payload.badgeCount)
-            ? Math.max(1, Math.floor(payload.badgeCount))
-            : Math.max(currentBadge + 1, activeNotifications.length, 1);
-        await applyAppIconBadge(nextBadge);
-      }
+      const activeNotifications = await self.registration.getNotifications().catch(() => []);
+      const nextBadge =
+        typeof payload.badgeCount === 'number' && Number.isFinite(payload.badgeCount)
+          ? Math.max(1, Math.floor(payload.badgeCount))
+          : Math.max(computedNextBadge, activeNotifications.length, 1);
+      await applyAppIconBadge(nextBadge);
     })()
   );
 });

@@ -1,6 +1,7 @@
 import {
   ALLOWED_PUSH_TYPES,
   authenticateSupabaseRequest,
+  countUnreadUserNotifications,
   deliverPushRows,
   getSupabaseServiceRoleKey,
   getVapidConfig,
@@ -114,6 +115,9 @@ export default async function handler(
       return;
     }
 
+    const unreadCount = await countUnreadUserNotifications(recipientUid);
+    const badgeCount = Math.max(1, unreadCount);
+
     const result = await deliverPushRows(recipientUid, subs, {
       type,
       title,
@@ -123,6 +127,7 @@ export default async function handler(
       relatedId,
       senderUid: auth.uid,
       senderName,
+      badgeCount,
     });
 
     sendJson(res, 200, { ok: true, ...result });

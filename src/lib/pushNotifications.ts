@@ -744,9 +744,89 @@ export async function runAdminReengagementCampaign(
   };
 }
 
-export async function syncAppIconBadge(unreadCount: number): Promise<void> {
+let lastFaviconBadgeCount = -1;
+let baseFaviconImagePromise: Promise<HTMLImageElement | null> | null = null;
+
+function loadBaseFaviconImage(): Promise<HTMLImageElement | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (baseFaviconImagePromise) return baseFaviconImagePromise;
+  baseFaviconImagePromise = new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = '/favicon-96x96.png';
+  });
+  return baseFaviconImagePromise;
+}
+
+async function updateTabFaviconBadge(count: number): Promise<void> {
+  if (typeof document === 'undefined') return;
+  if (lastFaviconBadgeCount === count) return;
+  lastFaviconBadgeCount = count;
+
+  const iconLink =
+    document.querySelector<HTMLLinkElement>('link[rel="icon"][sizes="96x96"]') ||
+    document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (!iconLink) return;
+
+  if (count <= 0) {
+    iconLink.href = '/favicon-96x96.png';
+    return;
+  }
+
+  try {
+    const baseImg = await loadBaseFaviconImage();
+    if (lastFaviconBadgeCount !== count) return;
+    const size = 96;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    if (baseImg) {
+      ctx.drawImage(baseImg, 0, 0, size, size);
+    } else {
+      ctx.fillStyle = '#0B1A36';
+      ctx.fillRect(0, 0, size, size);
+    }
+
+    const label = count > 9 ? '9+' : String(count);
+    const radius = label.length > 1 ? 25 : 22;
+    const cx = size - radius - 2;
+    const cy = radius + 2;
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius + 3, 0, Math.PI * 2);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.fillStyle = '#DC2626';
+    ctx.fill();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `800 ${label.length > 1 ? 24 : 28}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, cx, cy + 1);
+
+    iconLink.href = canvas.toDataURL('image/png');
+  } catch {
+    // Ignore canvas/DOM errors on restricted environments
+  }
+}
+
+export async function syncAppIconBadge(
+  unreadCount: number,
+  options?: { ensureOsBadge?: boolean }
+): Promise<void> {
   if (typeof window === 'undefined') return;
   const safeCount = Math.max(0, Math.floor(Number(unreadCount) || 0));
+
+  void updateTabFaviconBadge(safeCount);
 
   try {
     const nav = navigator as Navigator & {
@@ -759,7 +839,7 @@ export async function syncAppIconBadge(unreadCount: number): Promise<void> {
       await nav.clearAppBadge().catch(() => {});
     }
   } catch {
-    // App Badging API is progressive enhancement (supported on installed PWAs on Android/iOS/Desktop)
+    // App Badging API is progressive enhancement (supported on installed PWAs on iOS/Desktop)
   }
 
   if ('indexedDB' in window) {
@@ -792,13 +872,21 @@ export async function syncAppIconBadge(unreadCount: number): Promise<void> {
 
   try {
     if ('serviceWorker' in navigator) {
-      const reg = await registerAppServiceWorker();
-      const target = reg?.active || navigator.serviceWorker.controller;
-      target?.postMessage({ type: 'SET_APP_BADGE', count: safeCount });
+      const payload = {
+        type: 'SET_APP_BADGE',
+        count: safeCount,
+        ensureOsBadge: Boolean(options?.ensureOsBadge),
+      };
+      navigator.serviceWorker.controller?.postMessage(payload);
+      const reg = await waitForActiveServiceWorker(2500);
+      if (reg?.active && reg.active !== navigator.serviceWorker.controller) {
+        reg.active.postMessage(payload);
+      }
     }
   } catch {
     // ignore SW postMessage failures
   }
 }
+
 
 

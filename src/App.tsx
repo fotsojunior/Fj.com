@@ -486,6 +486,7 @@ export default function App() {
   const [quotes, setQuotes] = useState<CompanyQuote[]>([]);
   const [fjMessages, setFjMessages] = useState<FjMessage[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [notificationsHydratedState, setNotificationsHydratedState] = useState<boolean>(false);
   const [liveFeedNotifications, setLiveFeedNotifications] = useState<AppNotification[]>(() => {
     try {
       const raw = localStorage.getItem(LIVE_FEED_NOTIFS_KEY);
@@ -2752,7 +2753,8 @@ export default function App() {
 
   // Private authenticated user listeners (Supabase + Realtime + sync events)
   useEffect(() => {
-    if (!authReady || !currentUser) {
+    if (!authReady) return;
+    if (!currentUser) {
       setUserAccount(null);
       setOwnTechnicianProfile(null);
       setFollows([]);
@@ -2765,10 +2767,13 @@ export default function App() {
       setQuotes([]);
       setFjMessages([]);
       setNotifications([]);
+      setNotificationsHydratedState(true);
       setNotificationsOpen(false);
       setLiveAlertNotification(null);
       return;
     }
+
+    setNotificationsHydratedState(false);
 
     let active = true;
     const uid = currentUser.uid;
@@ -2849,6 +2854,7 @@ export default function App() {
           seenNotificationIds.add(item.id);
         }
         notificationsHydrated = true;
+        setNotificationsHydratedState(true);
 
         setFavorites(favoriteItems);
       } catch (err) {
@@ -3341,8 +3347,26 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (!authReady || !notificationsHydratedState) return;
     void syncAppIconBadge(unreadNotificationsCount);
-  }, [unreadNotificationsCount]);
+  }, [authReady, notificationsHydratedState, unreadNotificationsCount]);
+
+  useEffect(() => {
+    if (!authReady || !notificationsHydratedState || typeof document === 'undefined') return;
+    const handleVisibilityBadgeSync = () => {
+      if (document.visibilityState === 'hidden' && unreadNotificationsCount > 0) {
+        void syncAppIconBadge(unreadNotificationsCount, { ensureOsBadge: true });
+      } else if (document.visibilityState === 'visible') {
+        void syncAppIconBadge(unreadNotificationsCount);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityBadgeSync);
+    window.addEventListener('pagehide', handleVisibilityBadgeSync);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityBadgeSync);
+      window.removeEventListener('pagehide', handleVisibilityBadgeSync);
+    };
+  }, [authReady, notificationsHydratedState, unreadNotificationsCount]);
 
   const markNotificationRead = useCallback(
     async (notificationId: string) => {
@@ -3670,6 +3694,10 @@ export default function App() {
       if (notif.type === 'follow') {
         setAccountSubTab('community');
         setActiveTab('compte');
+        return;
+      }
+      if (notif.type === 'summary') {
+        setNotificationsOpen(true);
         return;
       }
       if (notif.type === 'reengagement') {
