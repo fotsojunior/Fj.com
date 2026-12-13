@@ -467,6 +467,7 @@ create table if not exists public.push_subscriptions (
   endpoint text not null unique,
   p256dh text not null,
   auth text not null,
+  first_visit_at timestamptz not null default now(),
   last_visit_at timestamptz not null default now(),
   retention_sent_count integer not null default 0,
   last_retention_sent_at timestamptz,
@@ -475,6 +476,7 @@ create table if not exists public.push_subscriptions (
   updated_at timestamptz default now()
 );
 
+alter table public.push_subscriptions add column if not exists first_visit_at timestamptz not null default now();
 alter table public.push_subscriptions add column if not exists last_visit_at timestamptz not null default now();
 alter table public.push_subscriptions add column if not exists retention_sent_count integer not null default 0;
 alter table public.push_subscriptions add column if not exists last_retention_sent_at timestamptz;

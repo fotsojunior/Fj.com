@@ -1,5 +1,5 @@
 /* FJ Cameroun Service Worker — Offline Shell Cache + Real-Time Web Push + Daily Re-engagement */
-const CACHE_NAME = 'fj-cameroun-shell-v9';
+const CACHE_NAME = 'fj-cameroun-shell-v10';
 const MAX_SHELL_CACHE_ENTRIES = 80;
 const DB_NAME = 'fj_bg_sync_db';
 const DB_VERSION = 1;
@@ -10,11 +10,15 @@ const REENGAGEMENT_DB_VERSION = 1;
 const REENGAGEMENT_STORE = 'state';
 const REENGAGEMENT_KEY = 'daily';
 const REENGAGEMENT_DAILY_PHASE_COUNT = 3;
+const REENGAGEMENT_FIRST_INTERVAL_MS = 10 * 60 * 60 * 1000;
 const REENGAGEMENT_DAILY_INTERVAL_MS = 20 * 60 * 60 * 1000;
 const REENGAGEMENT_WEEKLY_INTERVAL_ODD_MS = 68 * 60 * 60 * 1000;
 const REENGAGEMENT_WEEKLY_INTERVAL_EVEN_MS = 92 * 60 * 60 * 1000;
 
 function getReengagementRequiredIntervalMs(sentCount) {
+  if (sentCount <= 0) {
+    return REENGAGEMENT_FIRST_INTERVAL_MS;
+  }
   if (sentCount < REENGAGEMENT_DAILY_PHASE_COUNT) {
     return REENGAGEMENT_DAILY_INTERVAL_MS;
   }

@@ -677,3 +677,70 @@ export function dispatchBulkBackgroundPushNotifications(
     dispatchBackgroundPushNotification(user, item);
   }
 }
+
+export interface AdminReengagementReport {
+  ok: boolean;
+  reason?: string;
+  schemaOutdated?: boolean;
+  totalSubscriptions: number;
+  installedCount: number;
+  eligible: number;
+  connectedEligible: number;
+  visitorEligible: number;
+  connectedWaiting: number;
+  visitorWaiting: number;
+  checked: number;
+  sent: number;
+  failed: number;
+  pruned: number;
+  lastError?: string;
+}
+
+export async function runAdminReengagementCampaign(
+  user: User,
+  options?: { dryRun?: boolean; forceImmediate?: boolean }
+): Promise<AdminReengagementReport> {
+  let idToken = await user.getIdToken();
+  const exec = (token: string) =>
+    fetch('/api/push/reengagement', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        dryRun: Boolean(options?.dryRun),
+        forceImmediate: Boolean(options?.forceImmediate),
+      }),
+    });
+
+  let resp = await exec(idToken);
+  if (resp.status === 401) {
+    idToken = await user.getIdToken(true);
+    resp = await exec(idToken);
+  }
+  const data = (await resp.json().catch(() => ({}))) as Partial<AdminReengagementReport> & {
+    error?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(data.error || 'Impossible de vérifier les rappels push.');
+  }
+  return {
+    ok: Boolean(data.ok),
+    reason: data.reason,
+    schemaOutdated: Boolean(data.schemaOutdated),
+    totalSubscriptions: Number(data.totalSubscriptions || 0),
+    installedCount: Number(data.installedCount || 0),
+    eligible: Number(data.eligible || 0),
+    connectedEligible: Number(data.connectedEligible || 0),
+    visitorEligible: Number(data.visitorEligible || 0),
+    connectedWaiting: Number(data.connectedWaiting || 0),
+    visitorWaiting: Number(data.visitorWaiting || 0),
+    checked: Number(data.checked || 0),
+    sent: Number(data.sent || 0),
+    failed: Number(data.failed || 0),
+    pruned: Number(data.pruned || 0),
+    lastError: data.lastError,
+  };
+}
+

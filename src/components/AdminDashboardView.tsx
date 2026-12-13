@@ -3,6 +3,7 @@ import { supabase, type AppUser as User } from '../lib/supabase';
 import {
   Activity,
   BadgeCheck,
+  Bell,
   Briefcase,
   Building2,
   CheckCircle2,
@@ -21,7 +22,9 @@ import {
   Monitor,
   Package,
   Phone,
+  RefreshCw,
   Search,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
@@ -52,6 +55,10 @@ import {
   getLocalDateKey,
   isUserOnlineNow,
 } from '../lib/usageTracker';
+import {
+  runAdminReengagementCampaign,
+  type AdminReengagementReport,
+} from '../lib/pushNotifications';
 import type {
   BoutiqueOrder,
   BoutiqueProduct,
@@ -259,6 +266,8 @@ function AdminDashboardContent({
 
   const [opTab, setOpTab] = useState<OperationTab>('requests');
   const [opStatusFilter, setOpStatusFilter] = useState<string>('all');
+  const [reengagementReport, setReengagementReport] = useState<AdminReengagementReport | null>(null);
+  const [reengagementBusy, setReengagementBusy] = useState(false);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
@@ -315,6 +324,18 @@ function AdminDashboardContent({
       void supabase.removeChannel(adminChannel);
     };
   }, [currentUser.uid]);
+
+  useEffect(() => {
+    let active = true;
+    void runAdminReengagementCampaign(currentUser, { dryRun: true })
+      .then((report) => {
+        if (active) setReengagementReport(report);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [currentUser]);
 
   const todayKey = getLocalDateKey(new Date(nowMs));
 
@@ -896,6 +917,41 @@ function AdminDashboardContent({
     }
   };
 
+  const handleRunReengagement = async (options: { dryRun?: boolean; forceImmediate?: boolean }) => {
+    setReengagementBusy(true);
+    try {
+      const report = await runAdminReengagementCampaign(currentUser, options);
+      setReengagementReport(report);
+      if (!report.ok) {
+        if (report.reason === 'missing_service_role_key') {
+          onNotify('Ajoutez SUPABASE_SERVICE_ROLE_KEY sur Vercel puis redéployez.');
+        } else if (report.reason === 'missing_vapid_keys') {
+          onNotify('Clés VAPID manquantes sur le serveur Vercel.');
+        } else {
+          onNotify('Table push_subscriptions manquante dans Supabase.');
+        }
+        return;
+      }
+      if (options.dryRun) {
+        onNotify(
+          `${report.totalSubscriptions} appareils inscrits · ${report.eligible} prêts à recevoir le rappel.`
+        );
+      } else {
+        onNotify(
+          report.sent > 0
+            ? `${report.sent} notification${report.sent > 1 ? 's' : ''} de téléchargement envoyée${report.sent > 1 ? 's' : ''} !`
+            : report.eligible === 0
+              ? 'Aucun appareil éligible pour le moment.'
+              : 'Échec de l’envoi vers les appareils ciblés.'
+        );
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Erreur lors du traitement des rappels.');
+    } finally {
+      setReengagementBusy(false);
+    }
+  };
+
   const navButtons: { id: AdminSection; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'overview', label: "Vue d'ensemble", icon: <Activity className="w-4 h-4" /> },
     {
@@ -1081,6 +1137,88 @@ function AdminDashboardContent({
                     {kpis.pendingRequests} demandes · {kpis.pendingOrders} cmd · {kpis.pendingQuotes} devis
                   </p>
                 </div>
+              </div>
+
+              {/* Re-engagement Push Campaign Card */}
+              <div className="bg-white dark:bg-[#112349] border border-slate-200 dark:border-white/10 rounded-2xl p-4 sm:p-5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <Bell className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                        Rappels automatiques « Téléchargez FJ-Tech »
+                      </h2>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      1 fois/jour pendant 3 jours puis 2 fois/semaine pour les appareils inscrits qui n&apos;ont pas encore installé l&apos;application (tâche automatique à 11h00 WAT).
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={reengagementBusy}
+                      onClick={() => void handleRunReengagement({ dryRun: true })}
+                      className="min-h-[38px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${reengagementBusy ? 'animate-spin' : ''}`} />
+                      Actualiser
+                    </button>
+                    <button
+                      type="button"
+                      disabled={reengagementBusy}
+                      onClick={() => void handleRunReengagement({ forceImmediate: false })}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Envoyer les rappels dus
+                    </button>
+                    <button
+                      type="button"
+                      disabled={reengagementBusy}
+                      onClick={() => void handleRunReengagement({ forceImmediate: true })}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Envoyer maintenant
+                    </button>
+                  </div>
+                </div>
+
+                {reengagementReport && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 text-xs">
+                    <div className="rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 px-3 py-2">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">Appareils inscrits</p>
+                      <p className="font-bold text-slate-900 dark:text-white tabular-nums">
+                        {reengagementReport.totalSubscriptions} ({reengagementReport.installedCount} installés)
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 px-3 py-2">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">Connectés non installés</p>
+                      <p className="font-bold text-slate-900 dark:text-white tabular-nums">
+                        {reengagementReport.connectedEligible} prêts · {reengagementReport.connectedWaiting} en attente
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 px-3 py-2">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">Visiteurs non connectés</p>
+                      <p className="font-bold text-slate-900 dark:text-white tabular-nums">
+                        {reengagementReport.visitorEligible} prêts · {reengagementReport.visitorWaiting} en attente
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 px-3 py-2">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">Dernier résultat</p>
+                      <p className="font-bold text-slate-900 dark:text-white tabular-nums">
+                        {!reengagementReport.ok
+                          ? reengagementReport.reason === 'missing_service_role_key'
+                            ? 'Clé serveur manquante'
+                            : reengagementReport.reason === 'missing_vapid_keys'
+                              ? 'Clés VAPID manquantes'
+                              : 'Table SQL manquante'
+                          : `${reengagementReport.sent} envoyés · ${reengagementReport.failed} échecs`}
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Two-column Live Presence + Activity Stream */}

@@ -20,6 +20,7 @@ export interface StoredPushSubRow {
   endpoint: string;
   p256dh: string;
   auth: string;
+  first_visit_at?: string;
   last_visit_at?: string;
   retention_sent_count?: number;
   last_retention_sent_at?: string | null;
@@ -29,11 +30,15 @@ export interface StoredPushSubRow {
 }
 
 export const REENGAGEMENT_DAILY_PHASE_COUNT = 3; // 1 notification/jour pendant 3 jours
-export const REENGAGEMENT_DAILY_INTERVAL_MS = 20 * 60 * 60 * 1000;
+export const REENGAGEMENT_FIRST_INTERVAL_MS = 10 * 60 * 60 * 1000; // 1er rappel des le lendemain matin (cron 10h UTC)
+export const REENGAGEMENT_DAILY_INTERVAL_MS = 20 * 60 * 60 * 1000; // Rappels jours 2 et 3
 export const REENGAGEMENT_WEEKLY_INTERVAL_ODD_MS = 68 * 60 * 60 * 1000; // +3 jours
 export const REENGAGEMENT_WEEKLY_INTERVAL_EVEN_MS = 92 * 60 * 60 * 1000; // +4 jours => 2 fois/semaine
 
 export function getReengagementRequiredIntervalMs(sentCount: number): number {
+  if (sentCount <= 0) {
+    return REENGAGEMENT_FIRST_INTERVAL_MS;
+  }
   if (sentCount < REENGAGEMENT_DAILY_PHASE_COUNT) {
     return REENGAGEMENT_DAILY_INTERVAL_MS;
   }
@@ -55,7 +60,7 @@ export function getReengagementMessage(isConnected: boolean): { title: string; b
   };
 }
 
-function readServerEnv(name: string): string {
+export function readServerEnv(name: string): string {
   const raw = (process.env[name] || '').trim();
   if (
     (raw.startsWith('"') && raw.endsWith('"')) ||
@@ -220,7 +225,7 @@ export function getBearerToken(req: ServerlessRequest): string {
 
 export async function authenticateSupabaseRequest(
   req: ServerlessRequest
-): Promise<{ uid: string; token: string } | null> {
+): Promise<{ uid: string; token: string; email?: string; emailConfirmed?: boolean } | null> {
   const token = getBearerToken(req);
   if (!token) return null;
   try {
@@ -232,9 +237,19 @@ export async function authenticateSupabaseRequest(
       },
     });
     if (!resp.ok) return null;
-    const user = (await resp.json()) as { id?: string };
+    const user = (await resp.json()) as {
+      id?: string;
+      email?: string;
+      email_confirmed_at?: string | null;
+      confirmed_at?: string | null;
+    };
     if (!user?.id) return null;
-    return { uid: user.id, token };
+    return {
+      uid: user.id,
+      token,
+      email: typeof user.email === 'string' ? user.email.trim().toLowerCase() : '',
+      emailConfirmed: Boolean(user.email_confirmed_at || user.confirmed_at),
+    };
   } catch {
     return null;
   }
@@ -514,11 +529,16 @@ export async function upsertUserPushSubscription(
   isInstalled = false
 ): Promise<{ ok: boolean; error?: string }> {
   if (!getSupabaseServiceRoleKey() && !userToken) {
-    return { ok: true };
+    return {
+      ok: false,
+      error: 'Clé serveur Supabase (SUPABASE_SERVICE_ROLE_KEY) manquante pour enregistrer les visiteurs.',
+    };
   }
   try {
     const nowIso = new Date().toISOString();
     const url = `${getSupabaseUrl()}/rest/v1/push_subscriptions?on_conflict=endpoint`;
+    // Omit first_visit_at / last_visit_at so PostgreSQL DEFAULT now() sets them on initial insert
+    // without resetting the Day-1 timer when an existing device reopens the app.
     const basePayload = {
       user_id: userId,
       endpoint: sub.endpoint,
@@ -535,14 +555,12 @@ export async function upsertUserPushSubscription(
       },
       body: JSON.stringify({
         ...basePayload,
-        last_visit_at: nowIso,
         retention_active: !isInstalled,
         app_installed: isInstalled,
       }),
     });
 
     if (!resp.ok) {
-      // Fallback if app_installed column hasn't been added to Supabase yet
       resp = await fetch(url, {
         method: 'POST',
         headers: {
@@ -551,7 +569,6 @@ export async function upsertUserPushSubscription(
         },
         body: JSON.stringify({
           ...basePayload,
-          last_visit_at: nowIso,
           retention_active: !isInstalled,
         }),
       });
@@ -618,8 +635,8 @@ export async function recordPushVisit(
       ? `user_id=eq.${encodeURIComponent(userId)}&endpoint=eq.${encodeURIComponent(endpoint)}`
       : `user_id=eq.${encodeURIComponent(userId)}`;
 
+    // Preserve first_visit_at / last_visit_at so opening the app again never delays Day-1 reminders
     const patchBody: Record<string, unknown> = {
-      last_visit_at: nowIso,
       retention_active: !isInstalled,
       updated_at: nowIso,
     };
@@ -645,60 +662,195 @@ export async function recordPushVisit(
   }
 }
 
-export async function runDailyReengagementBroadcast(): Promise<{
+export interface ReengagementBroadcastSummary {
+  ok: boolean;
+  reason?: string;
+  schemaOutdated?: boolean;
+  totalSubscriptions: number;
+  installedCount: number;
+  eligible: number;
+  connectedEligible: number;
+  visitorEligible: number;
+  connectedWaiting: number;
+  visitorWaiting: number;
   checked: number;
   sent: number;
+  failed: number;
   pruned: number;
-}> {
-  if (!getSupabaseServiceRoleKey() || !getVapidConfig()) {
-    return { checked: 0, sent: 0, pruned: 0 };
+  lastError?: string;
+}
+
+export async function runDailyReengagementBroadcast(options?: {
+  dryRun?: boolean;
+  forceImmediate?: boolean;
+}): Promise<ReengagementBroadcastSummary> {
+  const dryRun = Boolean(options?.dryRun);
+  const forceImmediate = Boolean(options?.forceImmediate);
+
+  if (!getSupabaseServiceRoleKey()) {
+    return {
+      ok: false,
+      reason: 'missing_service_role_key',
+      totalSubscriptions: 0,
+      installedCount: 0,
+      eligible: 0,
+      connectedEligible: 0,
+      visitorEligible: 0,
+      connectedWaiting: 0,
+      visitorWaiting: 0,
+      checked: 0,
+      sent: 0,
+      failed: 0,
+      pruned: 0,
+    };
+  }
+
+  const cfg = getVapidConfig();
+  if (!cfg) {
+    return {
+      ok: false,
+      reason: 'missing_vapid_keys',
+      totalSubscriptions: 0,
+      installedCount: 0,
+      eligible: 0,
+      connectedEligible: 0,
+      visitorEligible: 0,
+      connectedWaiting: 0,
+      visitorWaiting: 0,
+      checked: 0,
+      sent: 0,
+      failed: 0,
+      pruned: 0,
+    };
   }
 
   const baseUrl = getSupabaseUrl();
-  const nowMs = Date.now();
-  const baseSelect =
-    'user_id,endpoint,p256dh,auth,last_visit_at,retention_sent_count,last_retention_sent_at,updated_at';
-  let url =
-    `${baseUrl}/rest/v1/push_subscriptions` +
-    `?retention_active=eq.true` +
-    `&select=${baseSelect},app_installed` +
-    `&order=last_visit_at.asc&limit=500`;
+  const headers = getSupabaseRestHeaders();
+  const selectAttempts = [
+    {
+      select:
+        'user_id,endpoint,p256dh,auth,first_visit_at,last_visit_at,retention_sent_count,last_retention_sent_at,retention_active,app_installed,updated_at',
+      schemaOutdated: false,
+    },
+    {
+      select:
+        'user_id,endpoint,p256dh,auth,last_visit_at,retention_sent_count,last_retention_sent_at,retention_active,app_installed,updated_at',
+      schemaOutdated: false,
+    },
+    {
+      select:
+        'user_id,endpoint,p256dh,auth,last_visit_at,retention_sent_count,last_retention_sent_at,retention_active,updated_at',
+      schemaOutdated: true,
+    },
+    {
+      select: 'user_id,endpoint,p256dh,auth,updated_at',
+      schemaOutdated: true,
+    },
+  ];
 
-  let resp = await fetch(url, { headers: getSupabaseRestHeaders() });
-  if (!resp.ok) {
-    url =
-      `${baseUrl}/rest/v1/push_subscriptions` +
-      `?retention_active=eq.true` +
-      `&select=${baseSelect}` +
-      `&order=last_visit_at.asc&limit=500`;
-    resp = await fetch(url, { headers: getSupabaseRestHeaders() });
-    if (!resp.ok) {
-      return { checked: 0, sent: 0, pruned: 0 };
+  let rows: StoredPushSubRow[] | null = null;
+  let schemaOutdated = false;
+  let lastQueryStatus = 0;
+
+  for (const attempt of selectAttempts) {
+    const resp = await fetch(
+      `${baseUrl}/rest/v1/push_subscriptions?select=${attempt.select}&order=updated_at.asc&limit=500`,
+      { headers }
+    );
+    lastQueryStatus = resp.status;
+    if (resp.ok) {
+      const parsed = (await resp.json()) as StoredPushSubRow[];
+      if (Array.isArray(parsed)) {
+        rows = parsed;
+        schemaOutdated = attempt.schemaOutdated;
+        break;
+      }
     }
   }
 
-  const rows = (await resp.json()) as StoredPushSubRow[];
-  if (!Array.isArray(rows) || rows.length === 0) {
-    return { checked: 0, sent: 0, pruned: 0 };
+  if (!rows) {
+    return {
+      ok: false,
+      reason: lastQueryStatus === 404 ? 'missing_push_subscriptions_table' : 'supabase_query_failed',
+      schemaOutdated: true,
+      totalSubscriptions: 0,
+      installedCount: 0,
+      eligible: 0,
+      connectedEligible: 0,
+      visitorEligible: 0,
+      connectedWaiting: 0,
+      visitorWaiting: 0,
+      checked: 0,
+      sent: 0,
+      failed: 0,
+      pruned: 0,
+    };
   }
 
-  const dueRows = rows.filter((row) => {
-    if (!isSafePushEndpoint(row.endpoint)) return false;
-    if (row.app_installed === true) return false;
+  const safeRows = rows.filter((row) => isSafePushEndpoint(row.endpoint));
+  const nowMs = Date.now();
+  let installedCount = 0;
+  let connectedEligible = 0;
+  let visitorEligible = 0;
+  let connectedWaiting = 0;
+  let visitorWaiting = 0;
+  const dueRows: StoredPushSubRow[] = [];
+
+  for (const row of safeRows) {
+    if (row.app_installed === true || row.retention_active === false) {
+      installedCount += 1;
+      continue;
+    }
+
+    const isConnected = Boolean(row.user_id && !row.user_id.startsWith('dev_'));
     const sentCount = Math.max(0, Number(row.retention_sent_count || 0));
     const requiredIntervalMs = getReengagementRequiredIntervalMs(sentCount);
     const anchorIso =
       sentCount === 0
-        ? row.last_visit_at || row.updated_at
-        : row.last_retention_sent_at || row.last_visit_at || row.updated_at;
+        ? row.first_visit_at || row.last_visit_at || row.updated_at
+        : row.last_retention_sent_at || row.first_visit_at || row.last_visit_at || row.updated_at;
     const anchorMs = anchorIso ? Date.parse(anchorIso) : 0;
-    if (!anchorMs || Number.isNaN(anchorMs)) return false;
-    return nowMs - anchorMs >= requiredIntervalMs;
-  });
+    const intervalReady =
+      Boolean(anchorMs && !Number.isNaN(anchorMs)) && nowMs - anchorMs >= requiredIntervalMs;
+
+    if (forceImmediate || intervalReady) {
+      dueRows.push(row);
+      if (isConnected) connectedEligible += 1;
+      else visitorEligible += 1;
+    } else {
+      if (isConnected) connectedWaiting += 1;
+      else visitorWaiting += 1;
+    }
+  }
+
+  if (dryRun || dueRows.length === 0) {
+    return {
+      ok: true,
+      schemaOutdated,
+      totalSubscriptions: safeRows.length,
+      installedCount,
+      eligible: dueRows.length,
+      connectedEligible,
+      visitorEligible,
+      connectedWaiting,
+      visitorWaiting,
+      checked: dueRows.length,
+      sent: 0,
+      failed: 0,
+      pruned: 0,
+      reason:
+        safeRows.length === 0
+          ? 'no_subscriptions'
+          : dueRows.length === 0
+            ? 'waiting_schedule_window'
+            : undefined,
+    };
+  }
 
   let sent = 0;
+  let failed = 0;
   let pruned = 0;
-  const cfg = getVapidConfig()!;
+  let lastError = '';
   const webpushMod = await import('web-push');
   const wp = (webpushMod as unknown as { default?: typeof webpushMod }).default ?? webpushMod;
   wp.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
@@ -730,7 +882,7 @@ export async function runDailyReengagementBroadcast(): Promise<{
         `${baseUrl}/rest/v1/push_subscriptions?endpoint=eq.${encodeURIComponent(row.endpoint)}`,
         {
           method: 'PATCH',
-          headers: getSupabaseRestHeaders(),
+          headers,
           body: JSON.stringify({
             retention_sent_count: nextCount,
             last_retention_sent_at: new Date().toISOString(),
@@ -739,17 +891,40 @@ export async function runDailyReengagementBroadcast(): Promise<{
         }
       ).catch(() => {});
     } catch (err) {
-      const statusCode = (err as { statusCode?: number } | null)?.statusCode;
+      const typedErr = err as { statusCode?: number; body?: string; message?: string } | null;
+      const statusCode = typedErr?.statusCode;
       if (statusCode === 404 || statusCode === 410) {
         pruned += 1;
         if (row.user_id) {
           await deleteUserPushSubscription(row.user_id, row.endpoint);
         }
+      } else {
+        failed += 1;
+        lastError = String(typedErr?.body || typedErr?.message || statusCode || 'push_failed').slice(
+          0,
+          160
+        );
+        console.warn('reengagement web-push error:', statusCode || 'unknown', lastError);
       }
     }
   }
 
-  return { checked: dueRows.length, sent, pruned };
+  return {
+    ok: true,
+    schemaOutdated,
+    totalSubscriptions: safeRows.length,
+    installedCount,
+    eligible: dueRows.length,
+    connectedEligible,
+    visitorEligible,
+    connectedWaiting,
+    visitorWaiting,
+    checked: dueRows.length,
+    sent,
+    failed,
+    pruned,
+    lastError: lastError || undefined,
+  };
 }
 
 export async function deleteUserPushSubscription(
