@@ -1,5 +1,5 @@
 /* FJ Cameroun Service Worker — Offline Shell Cache + Real-Time Web Push + Daily Re-engagement */
-const CACHE_NAME = 'fj-cameroun-shell-v10';
+const CACHE_NAME = 'fj-cameroun-shell-v11';
 const MAX_SHELL_CACHE_ENTRIES = 80;
 const DB_NAME = 'fj_bg_sync_db';
 const DB_VERSION = 1;
@@ -9,6 +9,7 @@ const REENGAGEMENT_DB_NAME = 'fj_reengagement_db';
 const REENGAGEMENT_DB_VERSION = 1;
 const REENGAGEMENT_STORE = 'state';
 const REENGAGEMENT_KEY = 'daily';
+const APP_BADGE_KEY = 'app_badge_count';
 const REENGAGEMENT_DAILY_PHASE_COUNT = 3;
 const REENGAGEMENT_FIRST_INTERVAL_MS = 10 * 60 * 60 * 1000;
 const REENGAGEMENT_DAILY_INTERVAL_MS = 20 * 60 * 60 * 1000;
@@ -247,6 +248,55 @@ async function writeReengagementState(state) {
   });
 }
 
+async function readAppBadgeCount() {
+  const db = await openReengagementDb();
+  if (!db) return 0;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(REENGAGEMENT_STORE, 'readonly');
+      const getReq = tx.objectStore(REENGAGEMENT_STORE).get(APP_BADGE_KEY);
+      getReq.onsuccess = () => {
+        const val = Number(getReq.result || 0);
+        resolve(Number.isFinite(val) && val > 0 ? Math.floor(val) : 0);
+      };
+      getReq.onerror = () => resolve(0);
+    } catch {
+      resolve(0);
+    }
+  });
+}
+
+async function writeAppBadgeCount(count) {
+  const safeCount = Math.max(0, Math.floor(Number(count) || 0));
+  const db = await openReengagementDb();
+  if (!db) return safeCount;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(REENGAGEMENT_STORE, 'readwrite');
+      tx.objectStore(REENGAGEMENT_STORE).put(safeCount, APP_BADGE_KEY);
+      tx.oncomplete = () => resolve(safeCount);
+      tx.onerror = () => resolve(safeCount);
+    } catch {
+      resolve(safeCount);
+    }
+  });
+}
+
+async function applyAppIconBadge(count) {
+  const safeCount = await writeAppBadgeCount(count);
+  try {
+    const nav = self.navigator;
+    if (safeCount > 0 && nav && typeof nav.setAppBadge === 'function') {
+      await nav.setAppBadge(safeCount).catch(() => {});
+    } else if (safeCount === 0 && nav && typeof nav.clearAppBadge === 'function') {
+      await nav.clearAppBadge().catch(() => {});
+    }
+  } catch {
+    // Ignore unsupported platforms
+  }
+  return safeCount;
+}
+
 async function checkAndTriggerLocalReengagement() {
   try {
     if (typeof self.Notification !== 'undefined' && self.Notification.permission !== 'granted') {
@@ -326,6 +376,10 @@ self.addEventListener('message', (event) => {
   }
   if (data.type === 'CHECK_REENGAGEMENT') {
     event.waitUntil(checkAndTriggerLocalReengagement());
+    return;
+  }
+  if (data.type === 'SET_APP_BADGE') {
+    event.waitUntil(applyAppIconBadge(data.count));
   }
 });
 
@@ -409,6 +463,16 @@ self.addEventListener('push', (event) => {
           senderName: payload.senderName || '',
         },
       });
+
+      if (!hasFocusedVisibleClient) {
+        const currentBadge = await readAppBadgeCount();
+        const activeNotifications = await self.registration.getNotifications().catch(() => []);
+        const nextBadge =
+          typeof payload.badgeCount === 'number' && Number.isFinite(payload.badgeCount)
+            ? Math.max(1, Math.floor(payload.badgeCount))
+            : Math.max(currentBadge + 1, activeNotifications.length, 1);
+        await applyAppIconBadge(nextBadge);
+      }
     })()
   );
 });
@@ -424,7 +488,12 @@ self.addEventListener('notificationclick', (event) => {
       : sanitizedTarget;
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (windowClients) => {
+    (async () => {
+      const currentBadge = await readAppBadgeCount();
+      if (currentBadge > 0) {
+        await applyAppIconBadge(currentBadge - 1);
+      }
+      const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const client of windowClients) {
         if ('focus' in client) {
           try {
@@ -443,6 +512,6 @@ self.addEventListener('notificationclick', (event) => {
         return self.clients.openWindow(targetUrl);
       }
       return undefined;
-    })
+    })()
   );
 });

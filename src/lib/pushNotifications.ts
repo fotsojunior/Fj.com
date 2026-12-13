@@ -744,3 +744,61 @@ export async function runAdminReengagementCampaign(
   };
 }
 
+export async function syncAppIconBadge(unreadCount: number): Promise<void> {
+  if (typeof window === 'undefined') return;
+  const safeCount = Math.max(0, Math.floor(Number(unreadCount) || 0));
+
+  try {
+    const nav = navigator as Navigator & {
+      setAppBadge?: (count?: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    if (safeCount > 0 && typeof nav.setAppBadge === 'function') {
+      await nav.setAppBadge(safeCount).catch(() => {});
+    } else if (safeCount === 0 && typeof nav.clearAppBadge === 'function') {
+      await nav.clearAppBadge().catch(() => {});
+    }
+  } catch {
+    // App Badging API is progressive enhancement (supported on installed PWAs on Android/iOS/Desktop)
+  }
+
+  if ('indexedDB' in window) {
+    await new Promise<void>((resolve) => {
+      try {
+        const req = window.indexedDB.open(REENGAGEMENT_DB_NAME, REENGAGEMENT_DB_VERSION);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(REENGAGEMENT_STORE)) {
+            db.createObjectStore(REENGAGEMENT_STORE);
+          }
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(REENGAGEMENT_STORE)) {
+            resolve();
+            return;
+          }
+          const tx = db.transaction(REENGAGEMENT_STORE, 'readwrite');
+          tx.objectStore(REENGAGEMENT_STORE).put(safeCount, 'app_badge_count');
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        };
+        req.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await registerAppServiceWorker();
+      const target = reg?.active || navigator.serviceWorker.controller;
+      target?.postMessage({ type: 'SET_APP_BADGE', count: safeCount });
+    }
+  } catch {
+    // ignore SW postMessage failures
+  }
+}
+
+

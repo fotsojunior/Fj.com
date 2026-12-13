@@ -142,6 +142,7 @@ import {
   recordAppVisitAndScheduleReengagement,
   requestSystemNotificationPermission,
   showLocalSystemNotification,
+  syncAppIconBadge,
 } from './lib/pushNotifications';
 import type {
   BackgroundPublishTask,
@@ -3338,6 +3339,10 @@ export default function App() {
     () => allNotifications.filter((n) => !n.read).length,
     [allNotifications]
   );
+
+  useEffect(() => {
+    void syncAppIconBadge(unreadNotificationsCount);
+  }, [unreadNotificationsCount]);
 
   const markNotificationRead = useCallback(
     async (notificationId: string) => {
