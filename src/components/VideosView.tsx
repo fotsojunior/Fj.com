@@ -967,7 +967,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
     clearVideoSelection(false);
     const token = ++videoSelectionTokenRef.current;
     setPreparingVideo(true);
-    setMediaStatus('Vérification de la vidéo (max 30 s · 30 Mo)...');
+    setMediaStatus('Vérification de la durée (max 30 s)...');
 
     try {
       const result = await inspectAndPrepareVideo(
@@ -1086,7 +1086,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
         return;
       }
     } else if (!preparedVideo) {
-      setErrorMsg('Veuillez sélectionner une vidéo valide (max 30 s · max 30 Mo) avant de publier.');
+      setErrorMsg('Veuillez sélectionner une vidéo valide (max 30 s) avant de publier.');
       return;
     }
 
@@ -2860,7 +2860,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                   Publier une vidéo
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-300">
-                  Démonstration ou chantier (max 30 s · 30 Mo)
+                  Démonstration ou chantier (max 30 s · compression auto)
                 </p>
               </div>
             </button>
@@ -3771,7 +3771,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                       {preparingVideo ? (
                         <div className="w-full min-h-[120px] px-4 py-5 rounded-xl bg-white dark:bg-[#102145] border border-blue-200 dark:border-blue-400/30 flex flex-col items-center justify-center gap-2.5 text-center">
                           <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                            {mediaStatus || 'Vérification vidéo (max 30 s · 30 Mo)...'}
+                            {mediaStatus || 'Vérification vidéo (max 30 s)...'}
                           </span>
                           <div className="w-full max-w-xs h-2 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
                             <div className="h-full w-1/2 bg-[#2563EB] dark:bg-blue-400 animate-pulse rounded-full" />
@@ -3786,7 +3786,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                             Ajouter une vidéo
                           </span>
                           <span className="text-[11px] text-slate-500 dark:text-slate-300">
-                            Galerie, caméra ou fichiers · Max 30 s · Max 30 Mo (compression MP4 720p auto)
+                            Galerie, caméra ou fichiers · Max 30 s (compression MP4 720p auto)
                           </span>
                           <input
                             type="file"

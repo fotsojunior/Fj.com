@@ -1,29 +1,19 @@
 import { uploadBlobToFjTechMedia } from './supabase';
 import { warmUpcomingVideos } from './videoPreloader';
 
-export const MAX_VIDEO_FILE_BYTES = 30 * 1024 * 1024; // 30 Mo max en entrée
-export const MAX_VIDEO_OUTPUT_BYTES = 15 * 1024 * 1024; // 15 Mo max après compression 720p
-export const MAX_VIDEO_INPUT_BYTES = MAX_VIDEO_FILE_BYTES;
-export const MAX_VIDEO_RAW_INPUT_BYTES = MAX_VIDEO_FILE_BYTES; // 30 Mo max strict
+export const MAX_VIDEO_OUTPUT_BYTES = 15 * 1024 * 1024; // 15 Mo cible après compression 720p
+export const MAX_VIDEO_STORAGE_BYTES = 24 * 1024 * 1024; // Plafond stockage Supabase après compression (25 Mo max)
 export const MAX_VIDEO_DURATION_SECONDS = 30; // 30 secondes max strict
 export const MAX_VIDEO_HEIGHT = 720; // 720p max
 export const TARGET_VIDEO_FPS = 30; // Jusqu'à 30 fps pour préserver la fluidité naturelle
 export const TARGET_VIDEO_BITRATE_BPS = 720_000; // ~720 kbps : démarrage rapide et lecture fluide 3G/4G mobile
 
-export const VIDEO_TOO_LARGE_ERROR =
-  'Vidéo trop volumineuse (maximum 30 Mo). Veuillez choisir une vidéo plus légère.';
 export const VIDEO_TOO_LONG_ERROR =
   'Vidéo trop longue (maximum 30 secondes). Veuillez raccourcir votre vidéo avant de la publier.';
 
-export function validateVideoSizeBytes(
-  sizeBytes: number,
-  maxBytes: number = MAX_VIDEO_FILE_BYTES
-): void {
+export function validateVideoSizeBytes(sizeBytes: number): void {
   if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
     throw new Error('Ce fichier vidéo est vide.');
-  }
-  if (sizeBytes > maxBytes) {
-    throw new Error(VIDEO_TOO_LARGE_ERROR);
   }
 }
 
@@ -474,12 +464,12 @@ export async function inspectAndPrepareVideo(
     throw new Error('Veuillez sélectionner un fichier vidéo valide (MP4, WebM, MOV, MKV).');
   }
 
-  // 1. Immediate file size check before reading metadata or starting any upload
-  validateVideoSizeBytes(file.size, MAX_VIDEO_FILE_BYTES);
+  // 1. Only verify file is non-empty (no input weight limit; heavy <= 30s videos are compressed)
+  validateVideoSizeBytes(file.size);
 
   const effectiveMaxDuration = Math.min(MAX_VIDEO_DURATION_SECONDS, Math.max(1, maxDurationSeconds));
 
-  onStatus?.('Vérification de la vidéo (max 30 s · 30 Mo)...');
+  onStatus?.('Vérification de la durée (max 30 s)...');
   const {
     durationSeconds,
     width,
@@ -858,31 +848,28 @@ async function compressVideoViaCanvasFallback(
 
     if (outBlob.size > MAX_VIDEO_OUTPUT_BYTES && passDepth < 2) {
       if (passDepth === 0) {
+        onStatus?.(`Compression supplémentaire (${formatFileSize(outBlob.size)}) en 540p...`);
         return compressVideoViaCanvasFallback(
           prepared,
           onProgress,
           onStatus,
           signal,
           effectiveMaxDur,
-          Math.min(650_000, computeTargetVideoBps(totalDur, 11 * 1024 * 1024)),
+          Math.min(550_000, computeTargetVideoBps(totalDur, 10 * 1024 * 1024)),
           540,
           forceAttempt,
           1
         );
       }
-      const shortenedDur = Math.max(
-        3,
-        Math.floor(totalDur * ((12.5 * 1024 * 1024) / Math.max(1, outBlob.size)))
-      );
-      onStatus?.(`Coupe supplémentaire à ${shortenedDur} s pour rester sous 15 Mo...`);
+      onStatus?.('Compression forte (360p) pour alléger la vidéo...');
       return compressVideoViaCanvasFallback(
         prepared,
         onProgress,
         onStatus,
         signal,
-        shortenedDur,
-        450_000,
-        480,
+        effectiveMaxDur,
+        Math.min(340_000, computeTargetVideoBps(totalDur, 8 * 1024 * 1024)),
+        360,
         forceAttempt,
         2
       );
@@ -1292,6 +1279,7 @@ async function compressVideoInBrowser(
     audioBitrate: 64_000,
     trimEnd: effectiveMaxDuration,
   });
+  let pass4: Awaited<ReturnType<typeof runMediabunnyPass>> | null = null;
   if (pass3.status === 'ok') {
     if (pass3.blob.size <= MAX_VIDEO_OUTPUT_BYTES) {
       return {
@@ -1304,7 +1292,7 @@ async function compressVideoInBrowser(
     // Pass 4: 360p fallback if hardware VBR still exceeded 15 Mo
     const targetBps360 = Math.min(340_000, computeTargetVideoBps(pass1.clipSeconds, 8 * 1024 * 1024));
     onStatus?.('Compression légère finale (360p)...');
-    const pass4 = await runMediabunnyPass({
+    pass4 = await runMediabunnyPass({
       maxShortEdge: 360,
       bitrateCap: targetBps360,
       audioBitrate: 48_000,
@@ -1319,8 +1307,8 @@ async function compressVideoInBrowser(
     }
   }
 
-  const candidates = [pass1, pass2, pass3]
-    .filter((p): p is Extract<typeof pass1, { status: 'ok' }> => p.status === 'ok')
+  const candidates = [pass1, pass2, pass3, pass4]
+    .filter((p): p is Extract<typeof pass1, { status: 'ok' }> => Boolean(p && p.status === 'ok'))
     .sort((a, b) => a.blob.size - b.blob.size);
   const bestPass = candidates[0] ?? pass1;
   return {
@@ -1392,9 +1380,9 @@ export async function uploadPreparedVideoMedia(
       Math.max(1, maxDurationSeconds)
     );
 
-    // Defense-in-depth guard: never upload any video exceeding 30 Mo or 30 seconds
-    validateVideoSizeBytes(prepared.originalSizeBytes, MAX_VIDEO_FILE_BYTES);
-    validateVideoSizeBytes(prepared.videoBlob.size, MAX_VIDEO_FILE_BYTES);
+    // Defense-in-depth guard: only enforce non-empty file & 30s max duration (no weight limit on input)
+    validateVideoSizeBytes(prepared.originalSizeBytes);
+    validateVideoSizeBytes(prepared.videoBlob.size);
     validateVideoDurationSeconds(
       prepared.originalDurationSeconds || prepared.durationSeconds,
       effectiveMaxDuration
@@ -1417,7 +1405,7 @@ export async function uploadPreparedVideoMedia(
       );
 
       // Strict safeguard: if original file exceeded 30s, 15 Mo, or needed MP4/WebM conversion,
-      // force a Canvas fallback attempt rather than ever uploading an uncut oversized original.
+      // force a Canvas fallback attempt rather than ever uploading an uncompressed heavy file.
       const originalNeedsCutOrConvert =
         prepared.wasTrimmed ||
         prepared.videoBlob.size > MAX_VIDEO_OUTPUT_BYTES ||
@@ -1448,14 +1436,14 @@ export async function uploadPreparedVideoMedia(
       (prepared.wasTrimmed ||
         prepared.durationSeconds <= 0 ||
         (prepared.originalDurationSeconds || 0) > effectiveMaxDuration + 0.1);
-    const rawTooHeavyOrUnsupported =
+    const rawNeedsCompressionForStorage =
       !compressedClient &&
-      (prepared.videoBlob.size > MAX_VIDEO_OUTPUT_BYTES ||
+      (prepared.videoBlob.size > MAX_VIDEO_STORAGE_BYTES ||
         !['video/mp4', 'video/webm'].includes(prepared.videoMimeType));
 
-    if (rawTooLong || rawTooHeavyOrUnsupported) {
+    if (rawTooLong || rawNeedsCompressionForStorage) {
       throw new Error(
-        'Impossible de compresser cette vidéo sous 15 Mo sur cet appareil. Veuillez choisir un fichier MP4 plus léger.'
+        'Votre navigateur n’a pas pu compresser ce format vidéo. Essayez de convertir la vidéo en MP4 ou utilisez Chrome.'
       );
     }
 
@@ -1463,9 +1451,9 @@ export async function uploadPreparedVideoMedia(
     const mimeToUpload = compressedClient ? compressedClient.mimeType : prepared.videoMimeType;
     const clientCompressed = Boolean(compressedClient);
 
-    if (blobToUpload.size > MAX_VIDEO_OUTPUT_BYTES) {
+    if (blobToUpload.size > MAX_VIDEO_STORAGE_BYTES) {
       throw new Error(
-        `La vidéo compressée pèse ${formatFileSize(blobToUpload.size)}, ce qui dépasse la limite de 15 Mo.`
+        `Même après compression, la vidéo pèse ${formatFileSize(blobToUpload.size)}. Essayez une résolution plus basse avant l'envoi.`
       );
     }
 
