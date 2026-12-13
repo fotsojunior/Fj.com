@@ -136,6 +136,7 @@ import {
 import { getTimestampMillis, playNotificationChime } from './lib/notifications';
 import {
   dispatchBackgroundPushNotification,
+  dispatchBulkBackgroundPushNotifications,
   ensureWebPushSubscribed,
   isNotificationPermissionSupported,
   recordAppVisitAndScheduleReengagement,
@@ -1245,17 +1246,33 @@ export default function App() {
                 currentUserRef.current?.photoURL ||
                 ''
               ).slice(0, 1000);
-              void notifyFollowersAboutActivity({
-                followerUids: followersRef.current.map((f) => f.followerUid),
+              const followerUids = followersRef.current.map((f) => f.followerUid);
+              const postId = createdPost?.id || '';
+              const notifTitle = `Nouvelle publication de ${authorName}`;
+              const notifBody = safeTitle || safeSummary;
+              await notifyFollowersAboutActivity({
+                followerUids,
                 senderUid: payload.authorUid,
                 senderName: authorName,
                 senderAvatarUrl: authorAvatarUrl,
                 type: 'publication',
-                title: `Nouvelle publication de ${authorName}`,
-                body: safeTitle || safeSummary,
+                title: notifTitle,
+                body: notifBody,
                 contextTitle: `${safeCategory} · ${safeCity}`,
-                relatedId: createdPost?.id || '',
+                relatedId: postId,
               });
+              dispatchBulkBackgroundPushNotifications(
+                currentUserRef.current,
+                followerUids.map((recipientUid) => ({
+                  recipientUid,
+                  type: 'publication',
+                  title: notifTitle,
+                  body: notifBody.slice(0, 220),
+                  relatedId: postId,
+                  senderName: authorName,
+                  url: postId ? `/?tab=videos&video=${encodeURIComponent(postId)}` : '/?tab=videos',
+                }))
+              );
             }
 
             updatePublishTask(taskId, (t) => ({
@@ -1385,17 +1402,32 @@ export default function App() {
               ).slice(0, 1000);
               const safeCity =
                 payload.city.trim().length >= 2 ? payload.city.trim().slice(0, 50) : 'Cameroun';
-              void notifyFollowersAboutActivity({
-                followerUids: followersRef.current.map((f) => f.followerUid),
+              const followerUids = followersRef.current.map((f) => f.followerUid);
+              const postId = createdPost?.id || '';
+              const notifTitle = `Nouvelle publication de ${authorName}`;
+              await notifyFollowersAboutActivity({
+                followerUids,
                 senderUid: payload.authorUid,
                 senderName: authorName,
                 senderAvatarUrl: authorAvatarUrl,
                 type: 'publication',
-                title: `Nouvelle publication de ${authorName}`,
+                title: notifTitle,
                 body: safeTitle,
                 contextTitle: `${safeCategory} · ${safeCity}`,
-                relatedId: createdPost?.id || '',
+                relatedId: postId,
               });
+              dispatchBulkBackgroundPushNotifications(
+                currentUserRef.current,
+                followerUids.map((recipientUid) => ({
+                  recipientUid,
+                  type: 'publication',
+                  title: notifTitle,
+                  body: safeTitle.slice(0, 220),
+                  relatedId: postId,
+                  senderName: authorName,
+                  url: postId ? `/?tab=videos&video=${encodeURIComponent(postId)}` : '/?tab=videos',
+                }))
+              );
             }
 
             updatePublishTask(taskId, (t) => ({
@@ -1673,17 +1705,32 @@ export default function App() {
                   currentUserRef.current?.photoURL ||
                   ''
                 ).slice(0, 1000);
-                void notifyFollowersAboutActivity({
-                  followerUids: followersRef.current.map((f) => f.followerUid),
+                const followerUids = followersRef.current.map((f) => f.followerUid);
+                const postId = createdPost?.id || '';
+                const notifTitle = `Nouvelle vidéo de ${authorName}`;
+                await notifyFollowersAboutActivity({
+                  followerUids,
                   senderUid: payload.authorUid,
                   senderName: authorName,
                   senderAvatarUrl: authorAvatarUrl,
                   type: 'publication',
-                  title: `Nouvelle vidéo de ${authorName}`,
+                  title: notifTitle,
                   body: safeTitle,
                   contextTitle: `${safeCategory} · ${safeCity}`,
-                  relatedId: createdPost?.id || '',
+                  relatedId: postId,
                 });
+                dispatchBulkBackgroundPushNotifications(
+                  currentUserRef.current,
+                  followerUids.map((recipientUid) => ({
+                    recipientUid,
+                    type: 'publication',
+                    title: notifTitle,
+                    body: safeTitle.slice(0, 220),
+                    relatedId: postId,
+                    senderName: authorName,
+                    url: postId ? `/?tab=videos&video=${encodeURIComponent(postId)}` : '/?tab=videos',
+                  }))
+                );
               }
 
               await deleteBgPublishJob(taskId);
@@ -2064,17 +2111,33 @@ export default function App() {
               }
               await refreshSupabaseStatuts();
               if (followersRef.current.length > 0) {
-                void notifyFollowersAboutActivity({
-                  followerUids: followersRef.current.map((f) => f.followerUid),
+                const followerUids = followersRef.current.map((f) => f.followerUid);
+                const statutRefId = createdStatut?.authorUid || createdStatut?.id || '';
+                const notifTitle = `Nouveau statut de ${safeAuthorName}`;
+                const notifBody = safeCaption || safeTitle;
+                await notifyFollowersAboutActivity({
+                  followerUids,
                   senderUid: payload.authorUid,
                   senderName: safeAuthorName,
                   senderAvatarUrl: safeAuthorAvatarUrl,
                   type: 'statut',
-                  title: `Nouveau statut de ${safeAuthorName}`,
-                  body: safeCaption || safeTitle,
+                  title: notifTitle,
+                  body: notifBody,
                   contextTitle: `${safeCategory} · ${safeCity}`,
-                  relatedId: createdStatut?.authorUid || createdStatut?.id || '',
+                  relatedId: statutRefId,
                 });
+                dispatchBulkBackgroundPushNotifications(
+                  currentUserRef.current,
+                  followerUids.map((recipientUid) => ({
+                    recipientUid,
+                    type: 'statut',
+                    title: notifTitle,
+                    body: notifBody.slice(0, 220),
+                    relatedId: statutRefId,
+                    senderName: safeAuthorName,
+                    url: '/?tab=videos',
+                  }))
+                );
               }
 
               await deleteBgPublishJob(taskId);
@@ -2806,42 +2869,73 @@ export default function App() {
     };
     document.addEventListener('visibilitychange', handleVisibility);
 
+    void currentUser
+      .getIdToken()
+      .then((token) => {
+        if (token && active) {
+          void supabase.realtime.setAuth(token);
+        }
+      })
+      .catch(() => {});
+
     const userChannel = supabase
       .channel(`fj-user-private-${uid}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles', filter: `id=eq.${uid}` }, () => {
         void refreshUserCollections();
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'technicians' }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'technicians', filter: `uid=eq.${uid}` }, () => {
         void refreshUserCollections();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'service_requests' }, () => {
         void refreshUserCollections();
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, () => {
-        void refreshUserCollections();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'fj_messages' }, () => {
-        void refreshUserCollections();
-      })
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'notifications', filter: `recipient_uid=eq.${uid}` },
+        () => {
+          void refreshUserCollections();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'fj_messages', filter: `recipient_uid=eq.${uid}` },
+        () => {
+          void refreshUserCollections();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'fj_messages', filter: `sender_uid=eq.${uid}` },
+        () => {
+          void refreshUserCollections();
+        }
+      )
       .on('postgres_changes', { event: '*', schema: 'public', table: 'follows' }, () => {
         void refreshUserCollections();
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'favorites' }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'favorites', filter: `user_uid=eq.${uid}` }, () => {
         void refreshUserCollections();
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders', filter: `buyer_uid=eq.${uid}` }, () => {
         void refreshUserCollections();
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'quotes' }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'quotes', filter: `client_uid=eq.${uid}` }, () => {
         void refreshUserCollections();
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'video_likes' }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'video_likes', filter: `user_uid=eq.${uid}` }, () => {
         void refreshUserCollections();
       })
       .subscribe();
 
+    const fallbackPollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshUserCollections();
+      }
+    }, 12_000);
+
     return () => {
       active = false;
+      window.clearInterval(fallbackPollTimer);
       window.removeEventListener(SUPABASE_SYNC_EVENT, handleSyncEvent);
       document.removeEventListener('visibilitychange', handleVisibility);
       void supabase.removeChannel(userChannel);

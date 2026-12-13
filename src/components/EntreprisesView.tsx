@@ -22,6 +22,7 @@ import {
 } from '../data/cameroonData';
 import { useBackHandler } from '../lib/backNavigation';
 import { createSupabaseCompany, createSupabaseQuote } from '../lib/supabaseDb';
+import { dispatchBackgroundPushNotification } from '../lib/pushNotifications';
 import {
   compressImageFile,
   uploadCompressedMedia,
@@ -250,9 +251,10 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
     setSubmitting(true);
     setErrorMsg('');
     try {
-      await createSupabaseQuote({
+      const safeClientName = cleanName.slice(0, VALIDATION_LIMITS.NAME_MAX);
+      const createdQuote = await createSupabaseQuote({
         clientUid: currentUser.uid,
-        clientName: cleanName.slice(0, VALIDATION_LIMITS.NAME_MAX),
+        clientName: safeClientName,
         clientPhone: cleanPhone.slice(0, VALIDATION_LIMITS.PHONE_MAX),
         clientAvatarUrl: (userAccount?.avatarUrl || currentUser.photoURL || '').slice(0, 1000),
         companyId: quoteCompany.id,
@@ -262,6 +264,17 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
         projectType: cleanType.slice(0, 80),
         details: cleanDetails.slice(0, VALIDATION_LIMITS.QUOTE_DETAILS_MAX),
       });
+      if (quoteCompany.ownerUid && quoteCompany.ownerUid !== currentUser.uid) {
+        dispatchBackgroundPushNotification(currentUser, {
+          recipientUid: quoteCompany.ownerUid,
+          type: 'quote',
+          title: `Demande de devis de ${safeClientName}`,
+          body: `${cleanType.slice(0, 80)} · ${cleanDetails.slice(0, 140)}`,
+          relatedId: createdQuote.id,
+          senderName: safeClientName,
+          url: '/?tab=compte&subtab=requests',
+        });
+      }
       trackAnalyticsEvent('quote_submit', { city: quoteCompany.city });
       setDetails('');
       setQuoteCompany(null);

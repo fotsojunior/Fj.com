@@ -2,13 +2,13 @@ import {
   ALLOWED_PUSH_TYPES,
   authenticateSupabaseRequest,
   deliverPushRows,
+  getSupabaseServiceRoleKey,
   getVapidConfig,
   listUserPushSubscriptions,
   parseJsonBody,
   sanitizeNotificationPath,
   sendJson,
   stripControlChars,
-  SUPABASE_SERVICE_ROLE_KEY,
   verifyPushNotificationContext,
   type ServerlessRequest,
   type ServerlessResponse,
@@ -82,8 +82,8 @@ export default async function handler(
       return;
     }
 
-    if (!SUPABASE_SERVICE_ROLE_KEY) {
-      sendJson(res, 200, { ok: true, sent: 0, pruned: 0 });
+    if (!getSupabaseServiceRoleKey()) {
+      sendJson(res, 200, { ok: true, sent: 0, pruned: 0, reason: 'missing_service_role_key' });
       return;
     }
 
@@ -109,6 +109,11 @@ export default async function handler(
       (relatedId ? `fj-push-${type}-${relatedId}` : `fj-push-${type}-${Date.now()}`);
 
     const subs = await listUserPushSubscriptions(recipientUid);
+    if (subs.length === 0) {
+      sendJson(res, 200, { ok: true, sent: 0, pruned: 0, reason: 'no_subscription' });
+      return;
+    }
+
     const result = await deliverPushRows(recipientUid, subs, {
       type,
       title,

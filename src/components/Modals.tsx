@@ -888,16 +888,28 @@ export const TechnicianDetailModal: React.FC<TechnicianDetailModalProps> = ({
     setSubmitting(true);
     setReviewError('');
     try {
+      const authorName = (userAccount?.displayName || currentUser.displayName || 'Client FJ')
+        .trim()
+        .slice(0, 80);
       const created = await createSupabaseReview({
         authorUid: currentUser.uid,
-        authorName: (userAccount?.displayName || currentUser.displayName || 'Client FJ')
-          .trim()
-          .slice(0, 80),
+        authorName,
         authorAvatarUrl: (userAccount?.avatarUrl || currentUser.photoURL || '').slice(0, 1000),
         technicianId: technician.uid,
         rating,
         comment: cleanComment.slice(0, VALIDATION_LIMITS.REVIEW_MAX),
       });
+      if (technician.uid !== currentUser.uid && isValidFirestoreId(technician.uid)) {
+        dispatchBackgroundPushNotification(currentUser, {
+          recipientUid: technician.uid,
+          type: 'review',
+          title: `Nouvel avis (${rating}★) de ${authorName}`,
+          body: cleanComment.slice(0, 220),
+          relatedId: created.id,
+          senderName: authorName,
+          url: '/?tab=compte&subtab=requests',
+        });
+      }
       setScopedReviews((prev) => [created, ...prev]);
       setComment('');
       onNotify('Merci ! Votre avis a été publié.');

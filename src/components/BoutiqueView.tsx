@@ -31,6 +31,7 @@ import {
   createSupabaseOrder,
   createSupabaseShop,
 } from '../lib/supabaseDb';
+import { dispatchBackgroundPushNotification } from '../lib/pushNotifications';
 import {
   compressImageFile,
   formatFileSize,
@@ -632,9 +633,10 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
     setSubmittingOrder(true);
     setOrderErrorMsg('');
     try {
-      await createSupabaseOrder({
+      const safeBuyerName = cleanName.slice(0, VALIDATION_LIMITS.NAME_MAX);
+      const createdOrder = await createSupabaseOrder({
         buyerUid: currentUser.uid,
-        buyerName: cleanName.slice(0, VALIDATION_LIMITS.NAME_MAX),
+        buyerName: safeBuyerName,
         buyerPhone: cleanPhone.slice(0, VALIDATION_LIMITS.PHONE_MAX),
         buyerAvatarUrl: (userAccount?.avatarUrl || currentUser.photoURL || '').slice(0, 1000),
         city,
@@ -643,6 +645,17 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
         totalFcfa: Math.min(100000000, Math.max(0, cartTotal)),
         sellerNotices,
       });
+      for (const notice of sellerNotices) {
+        dispatchBackgroundPushNotification(currentUser, {
+          recipientUid: notice.ownerUid,
+          type: 'order',
+          title: `Nouvelle commande de ${safeBuyerName}`,
+          body: notice.summary,
+          relatedId: createdOrder.id,
+          senderName: safeBuyerName,
+          url: '/?tab=compte&subtab=requests',
+        });
+      }
       trackAnalyticsEvent('shop_order_submit', {
         city,
         itemsCount: cartCount,

@@ -20,6 +20,7 @@ import {
   ensureWebPushSubscribed,
   getWebPushPermission,
   isBrowserPushSubscribed,
+  sendTestPushNotification,
   type WebPushPermission,
 } from '../lib/pushNotifications';
 import type { AppUser } from '../lib/supabase';
@@ -144,6 +145,7 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
   );
   const [pushSubscribed, setPushSubscribed] = useState<boolean>(true);
   const [enablingPush, setEnablingPush] = useState(false);
+  const [testingPush, setTestingPush] = useState(false);
   const [pushInfoMessage, setPushInfoMessage] = useState<string | null>(null);
 
   const unreadCount = useMemo(
@@ -164,7 +166,7 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
     if (!isOpen) return;
     setPushPermission(getWebPushPermission());
     setPushInfoMessage(null);
-    void isBrowserPushSubscribed()
+    void isBrowserPushSubscribed(currentUser)
       .then((sub) => setPushSubscribed(sub))
       .catch(() => setPushSubscribed(false));
 
@@ -173,7 +175,7 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, currentUser]);
 
   if (!isOpen) return null;
 
@@ -192,6 +194,26 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
       }
     } finally {
       setEnablingPush(false);
+    }
+  };
+
+  const handleTestSystemPush = async () => {
+    if (!currentUser || testingPush) return;
+    setTestingPush(true);
+    setPushInfoMessage(null);
+    try {
+      const res = await sendTestPushNotification(currentUser);
+      if (res.mode === 'server-push') {
+        onNotify?.('Notification push envoyée à votre téléphone !');
+      } else {
+        onNotify?.('Alerte locale affichée sur cet appareil.');
+      }
+    } catch (err) {
+      setPushInfoMessage(
+        err instanceof Error ? err.message : "Impossible d'envoyer la notification de test."
+      );
+    } finally {
+      setTestingPush(false);
     }
   };
 
@@ -256,8 +278,8 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
           </div>
         </div>
 
-        {/* Mobile System Push Activation Banner */}
-        {(pushPermission !== 'granted' || !pushSubscribed) && (
+        {/* Mobile System Push Activation / Verification Banner */}
+        {(pushPermission !== 'granted' || !pushSubscribed || currentUser) && (
           <div className="px-4 py-2.5 border-b border-slate-200 dark:border-white/10 bg-blue-50/80 dark:bg-[#132955]/90 flex flex-col gap-2">
             {pushPermission === 'unsupported' ? (
               <p className="text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
@@ -267,6 +289,22 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
               <p className="text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
                 Notifications bloquées sur cet appareil : ouvrez les réglages du navigateur pour autoriser <strong>fj-tech.cc</strong>.
               </p>
+            ) : pushPermission === 'granted' && pushSubscribed ? (
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium leading-snug">
+                  Alertes push actives en temps réel sur cet appareil.
+                </p>
+                {currentUser && (
+                  <button
+                    type="button"
+                    disabled={testingPush}
+                    onClick={() => void handleTestSystemPush()}
+                    className="shrink-0 min-h-[32px] px-3 rounded-xl bg-slate-900/10 hover:bg-slate-900/15 text-slate-800 dark:bg-white/10 dark:hover:bg-white/20 dark:text-white disabled:opacity-60 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    {testingPush ? 'Envoi...' : 'Tester'}
+                  </button>
+                )}
+              </div>
             ) : (
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[11px] text-slate-700 dark:text-slate-200 leading-snug">

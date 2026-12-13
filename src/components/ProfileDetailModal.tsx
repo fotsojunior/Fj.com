@@ -22,7 +22,8 @@ import {
   X,
 } from 'lucide-react';
 import { VALIDATION_LIMITS, formatFcfa } from '../data/cameroonData';
-import { getTimestampMillis } from '../lib/notifications';
+import { getTimestampMillis, isValidFirestoreId } from '../lib/notifications';
+import { dispatchBackgroundPushNotification } from '../lib/pushNotifications';
 import {
   createSupabaseReview,
   fetchMySupabaseTechnician,
@@ -346,16 +347,28 @@ export const ProfileDetailModal: React.FC<ProfileDetailModalProps> = ({
     setSubmitting(true);
     setReviewError('');
     try {
+      const authorName = (userAccount?.displayName || currentUser.displayName || 'Client FJ')
+        .trim()
+        .slice(0, 80);
       const created = await createSupabaseReview({
         authorUid: currentUser.uid,
-        authorName: (userAccount?.displayName || currentUser.displayName || 'Client FJ')
-          .trim()
-          .slice(0, 80),
+        authorName,
         authorAvatarUrl: (userAccount?.avatarUrl || currentUser.photoURL || '').slice(0, 1000),
         technicianId: technician.uid,
         rating,
         comment: cleanComment.slice(0, VALIDATION_LIMITS.REVIEW_MAX),
       });
+      if (technician.uid !== currentUser.uid && isValidFirestoreId(technician.uid)) {
+        dispatchBackgroundPushNotification(currentUser, {
+          recipientUid: technician.uid,
+          type: 'review',
+          title: `Nouvel avis (${rating}★) de ${authorName}`,
+          body: cleanComment.slice(0, 220),
+          relatedId: created.id,
+          senderName: authorName,
+          url: '/?tab=compte&subtab=requests',
+        });
+      }
       setScopedReviews((prev) => [created, ...prev]);
       setComment('');
       onNotify('Merci ! Votre avis a été publié.');

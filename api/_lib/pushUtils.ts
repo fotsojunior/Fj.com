@@ -55,18 +55,40 @@ export function getReengagementMessage(isConnected: boolean): { title: string; b
   };
 }
 
-export const SUPABASE_URL = (
-  process.env.VITE_SUPABASE_URL ||
-  process.env.SUPABASE_URL ||
-  'https://hhdzdearjolykebtuyul.supabase.co'
-).replace(/\/+$/, '');
+function readServerEnv(name: string): string {
+  const raw = (process.env[name] || '').trim();
+  if (
+    (raw.startsWith('"') && raw.endsWith('"')) ||
+    (raw.startsWith("'") && raw.endsWith("'"))
+  ) {
+    return raw.slice(1, -1).trim();
+  }
+  return raw;
+}
 
-export const SUPABASE_ANON_KEY =
-  process.env.VITE_SUPABASE_ANON_KEY ||
-  process.env.SUPABASE_ANON_KEY ||
-  'sb_publishable_cMKlwo4n16Iag8M3wJdgSA_8xIN0gKO';
+export function getSupabaseUrl(): string {
+  return (
+    readServerEnv('VITE_SUPABASE_URL') ||
+    readServerEnv('SUPABASE_URL') ||
+    'https://hhdzdearjolykebtuyul.supabase.co'
+  ).replace(/\/+$/, '');
+}
 
-export const SUPABASE_SERVICE_ROLE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+export function getSupabaseAnonKey(): string {
+  return (
+    readServerEnv('VITE_SUPABASE_ANON_KEY') ||
+    readServerEnv('SUPABASE_ANON_KEY') ||
+    'sb_publishable_cMKlwo4n16Iag8M3wJdgSA_8xIN0gKO'
+  );
+}
+
+export function getSupabaseServiceRoleKey(): string {
+  return readServerEnv('SUPABASE_SERVICE_ROLE_KEY');
+}
+
+export const SUPABASE_URL = getSupabaseUrl();
+export const SUPABASE_ANON_KEY = getSupabaseAnonKey();
+export const SUPABASE_SERVICE_ROLE_KEY = getSupabaseServiceRoleKey();
 
 export const ALLOWED_PUSH_TYPES = new Set([
   'message',
@@ -175,16 +197,18 @@ export function getVapidConfig(): {
   privateKey: string;
   subject: string;
 } | null {
-  const publicKey = (process.env.VAPID_PUBLIC_KEY || '').trim();
-  const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
+  const publicKey = readServerEnv('VAPID_PUBLIC_KEY');
+  const privateKey = readServerEnv('VAPID_PRIVATE_KEY');
   if (!publicKey || !privateKey) {
     return null;
   }
-  const rawSubject = (process.env.VAPID_SUBJECT || '').trim();
+  const rawSubject = readServerEnv('VAPID_SUBJECT');
   const subject =
     rawSubject.startsWith('mailto:') || rawSubject.startsWith('https://')
       ? rawSubject
-      : 'mailto:contact@fj-cameroun.cm';
+      : rawSubject.includes('@')
+        ? `mailto:${rawSubject}`
+        : 'mailto:contact@fj-tech.cc';
   return { publicKey, privateKey, subject };
 }
 
@@ -200,10 +224,10 @@ export async function authenticateSupabaseRequest(
   const token = getBearerToken(req);
   if (!token) return null;
   try {
-    const resp = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+    const resp = await fetch(`${getSupabaseUrl()}/auth/v1/user`, {
       method: 'GET',
       headers: {
-        apikey: SUPABASE_ANON_KEY,
+        apikey: getSupabaseAnonKey(),
         Authorization: `Bearer ${token}`,
       },
     });
@@ -307,13 +331,109 @@ export function isValidAnonymousDeviceId(raw: unknown): raw is string {
 }
 
 function getSupabaseRestHeaders(userToken?: string): Record<string, string> {
-  const bearer = SUPABASE_SERVICE_ROLE_KEY || userToken || SUPABASE_ANON_KEY;
-  const apiKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
+  const serviceKey = getSupabaseServiceRoleKey();
+  const anonKey = getSupabaseAnonKey();
+  const bearer = serviceKey || userToken || anonKey;
+  const apiKey = serviceKey || anonKey;
   return {
     apikey: apiKey,
     Authorization: `Bearer ${bearer}`,
     'Content-Type': 'application/json',
   };
+}
+
+async function hasSupabaseMatchingRow(
+  table: string,
+  filterQuery: string,
+  headers: Record<string, string>
+): Promise<boolean> {
+  try {
+    const resp = await fetch(
+      `${getSupabaseUrl()}/rest/v1/${table}?${filterQuery}&select=id&limit=1`,
+      { headers }
+    );
+    if (!resp.ok) return false;
+    const rows = (await resp.json()) as Array<{ id?: string }>;
+    return Array.isArray(rows) && rows.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function buildSourceTableVerificationQuery(params: {
+  senderUid: string;
+  recipientUid: string;
+  type: string;
+  relatedId: string;
+}): { table: string; query: string } | null {
+  const sender = encodeURIComponent(params.senderUid);
+  const recipient = encodeURIComponent(params.recipientUid);
+  const related = encodeURIComponent(params.relatedId);
+
+  switch (params.type) {
+    case 'message':
+      return {
+        table: 'fj_messages',
+        query: `sender_uid=eq.${sender}&recipient_uid=eq.${recipient}`,
+      };
+    case 'service_request':
+      return {
+        table: 'service_requests',
+        query: `client_uid=eq.${sender}&technician_uid=eq.${recipient}`,
+      };
+    case 'service_response':
+      return {
+        table: 'service_requests',
+        query: `or=(and(client_uid.eq.${sender},technician_uid.eq.${recipient}),and(client_uid.eq.${recipient},technician_uid.eq.${sender}))`,
+      };
+    case 'video_comment':
+    case 'comment':
+      return {
+        table: 'video_comments',
+        query: params.relatedId
+          ? `author_uid=eq.${sender}&video_id=eq.${related}`
+          : `author_uid=eq.${sender}`,
+      };
+    case 'like':
+      return {
+        table: 'video_likes',
+        query: params.relatedId
+          ? `user_uid=eq.${sender}&video_id=eq.${related}`
+          : `user_uid=eq.${sender}`,
+      };
+    case 'follow':
+      return {
+        table: 'follows',
+        query: `follower_uid=eq.${sender}&target_tech_id=eq.${recipient}`,
+      };
+    case 'review':
+      return {
+        table: 'reviews',
+        query: `author_uid=eq.${sender}&technician_id=eq.${recipient}`,
+      };
+    case 'order':
+      return {
+        table: 'orders',
+        query: `buyer_uid=eq.${sender}`,
+      };
+    case 'quote':
+      return {
+        table: 'quotes',
+        query: `client_uid=eq.${sender}`,
+      };
+    case 'publication':
+      return {
+        table: 'posts',
+        query: `user_id=eq.${sender}`,
+      };
+    case 'statut':
+      return {
+        table: 'statuts',
+        query: `user_id=eq.${sender}`,
+      };
+    default:
+      return null;
+  }
 }
 
 export async function verifyPushNotificationContext(params: {
@@ -322,16 +442,17 @@ export async function verifyPushNotificationContext(params: {
   type: string;
   relatedId: string;
 }): Promise<{ allowed: boolean; verifiedSenderName: string }> {
-  if (!SUPABASE_SERVICE_ROLE_KEY) {
+  if (!getSupabaseServiceRoleKey()) {
     return { allowed: true, verifiedSenderName: '' };
   }
 
+  const baseUrl = getSupabaseUrl();
   const headers = getSupabaseRestHeaders();
   let verifiedSenderName = '';
 
   try {
     const profileResp = await fetch(
-      `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(
+      `${baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(
         params.senderUid
       )}&select=full_name&limit=1`,
       { headers }
@@ -344,36 +465,25 @@ export async function verifyPushNotificationContext(params: {
     // Non-fatal profile lookup failure
   }
 
-  try {
-    if (params.type === 'video_comment') {
-      const commentFilter = params.relatedId
-        ? `author_uid=eq.${encodeURIComponent(params.senderUid)}&video_id=eq.${encodeURIComponent(
-            params.relatedId
-          )}&select=id&limit=1`
-        : `author_uid=eq.${encodeURIComponent(params.senderUid)}&select=id&limit=1`;
-      const commentResp = await fetch(
-        `${SUPABASE_URL}/rest/v1/video_comments?${commentFilter}`,
-        { headers }
-      );
-      if (commentResp.ok) {
-        const rows = (await commentResp.json()) as Array<{ id?: string }>;
-        return { allowed: Array.isArray(rows) && rows.length > 0, verifiedSenderName };
-      }
-      return { allowed: false, verifiedSenderName };
-    }
+  const notifQuery = `sender_uid=eq.${encodeURIComponent(
+    params.senderUid
+  )}&recipient_uid=eq.${encodeURIComponent(params.recipientUid)}`;
+  const sourceCheck = buildSourceTableVerificationQuery(params);
 
-    const notifResp = await fetch(
-      `${SUPABASE_URL}/rest/v1/notifications?sender_uid=eq.${encodeURIComponent(
-        params.senderUid
-      )}&recipient_uid=eq.${encodeURIComponent(params.recipientUid)}&select=id&limit=1`,
-      { headers }
-    );
-    if (notifResp.ok) {
-      const rows = (await notifResp.json()) as Array<{ id?: string }>;
-      return { allowed: Array.isArray(rows) && rows.length > 0, verifiedSenderName };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const checks: Promise<boolean>[] = [
+      hasSupabaseMatchingRow('notifications', notifQuery, headers),
+    ];
+    if (sourceCheck) {
+      checks.push(hasSupabaseMatchingRow(sourceCheck.table, sourceCheck.query, headers));
     }
-  } catch {
-    return { allowed: false, verifiedSenderName };
+    const results = await Promise.all(checks);
+    if (results.some(Boolean)) {
+      return { allowed: true, verifiedSenderName };
+    }
+    if (attempt === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
   }
 
   return { allowed: false, verifiedSenderName };
@@ -383,9 +493,9 @@ export async function listUserPushSubscriptions(
   userId: string,
   userToken?: string
 ): Promise<StoredPushSubRow[]> {
-  if (!SUPABASE_SERVICE_ROLE_KEY && !userToken) return [];
+  if (!getSupabaseServiceRoleKey() && !userToken) return [];
   try {
-    const url = `${SUPABASE_URL}/rest/v1/push_subscriptions?user_id=eq.${encodeURIComponent(
+    const url = `${getSupabaseUrl()}/rest/v1/push_subscriptions?user_id=eq.${encodeURIComponent(
       userId
     )}&select=endpoint,p256dh,auth,updated_at&order=updated_at.desc&limit=10`;
     const resp = await fetch(url, { headers: getSupabaseRestHeaders(userToken) });
@@ -403,12 +513,12 @@ export async function upsertUserPushSubscription(
   userToken?: string,
   isInstalled = false
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!SUPABASE_SERVICE_ROLE_KEY && !userToken) {
+  if (!getSupabaseServiceRoleKey() && !userToken) {
     return { ok: true };
   }
   try {
     const nowIso = new Date().toISOString();
-    const url = `${SUPABASE_URL}/rest/v1/push_subscriptions?on_conflict=endpoint`;
+    const url = `${getSupabaseUrl()}/rest/v1/push_subscriptions?on_conflict=endpoint`;
     const basePayload = {
       user_id: userId,
       endpoint: sub.endpoint,
@@ -460,6 +570,7 @@ export async function upsertUserPushSubscription(
 
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
+      console.warn('upsertUserPushSubscription failed:', resp.status, errText.slice(0, 200));
       return {
         ok: false,
         error:
@@ -481,17 +592,19 @@ export async function recordPushVisit(
   isInstalled = false,
   previousDeviceId?: string
 ): Promise<void> {
-  if (!SUPABASE_SERVICE_ROLE_KEY && !userToken) return;
+  const serviceKey = getSupabaseServiceRoleKey();
+  if (!serviceKey && !userToken) return;
   try {
+    const baseUrl = getSupabaseUrl();
     const nowIso = new Date().toISOString();
     const isConnected = !userId.startsWith('dev_');
 
     // If an anonymous device just logged in, migrate its device push subscription to its authenticated user_id
-    if (isConnected && SUPABASE_SERVICE_ROLE_KEY && (previousDeviceId || endpoint)) {
+    if (isConnected && serviceKey && (previousDeviceId || endpoint)) {
       const migrateFilter = endpoint
         ? `endpoint=eq.${encodeURIComponent(endpoint)}`
         : `user_id=eq.${encodeURIComponent(previousDeviceId!)}`;
-      await fetch(`${SUPABASE_URL}/rest/v1/push_subscriptions?${migrateFilter}`, {
+      await fetch(`${baseUrl}/rest/v1/push_subscriptions?${migrateFilter}`, {
         method: 'PATCH',
         headers: getSupabaseRestHeaders(),
         body: JSON.stringify({
@@ -511,7 +624,7 @@ export async function recordPushVisit(
       updated_at: nowIso,
     };
 
-    const resp = await fetch(`${SUPABASE_URL}/rest/v1/push_subscriptions?${filter}`, {
+    const resp = await fetch(`${baseUrl}/rest/v1/push_subscriptions?${filter}`, {
       method: 'PATCH',
       headers: getSupabaseRestHeaders(userToken),
       body: JSON.stringify({
@@ -521,7 +634,7 @@ export async function recordPushVisit(
     });
 
     if (!resp.ok) {
-      await fetch(`${SUPABASE_URL}/rest/v1/push_subscriptions?${filter}`, {
+      await fetch(`${baseUrl}/rest/v1/push_subscriptions?${filter}`, {
         method: 'PATCH',
         headers: getSupabaseRestHeaders(userToken),
         body: JSON.stringify(patchBody),
@@ -537,15 +650,16 @@ export async function runDailyReengagementBroadcast(): Promise<{
   sent: number;
   pruned: number;
 }> {
-  if (!SUPABASE_SERVICE_ROLE_KEY || !getVapidConfig()) {
+  if (!getSupabaseServiceRoleKey() || !getVapidConfig()) {
     return { checked: 0, sent: 0, pruned: 0 };
   }
 
+  const baseUrl = getSupabaseUrl();
   const nowMs = Date.now();
   const baseSelect =
     'user_id,endpoint,p256dh,auth,last_visit_at,retention_sent_count,last_retention_sent_at,updated_at';
   let url =
-    `${SUPABASE_URL}/rest/v1/push_subscriptions` +
+    `${baseUrl}/rest/v1/push_subscriptions` +
     `?retention_active=eq.true` +
     `&select=${baseSelect},app_installed` +
     `&order=last_visit_at.asc&limit=500`;
@@ -553,7 +667,7 @@ export async function runDailyReengagementBroadcast(): Promise<{
   let resp = await fetch(url, { headers: getSupabaseRestHeaders() });
   if (!resp.ok) {
     url =
-      `${SUPABASE_URL}/rest/v1/push_subscriptions` +
+      `${baseUrl}/rest/v1/push_subscriptions` +
       `?retention_active=eq.true` +
       `&select=${baseSelect}` +
       `&order=last_visit_at.asc&limit=500`;
@@ -613,7 +727,7 @@ export async function runDailyReengagementBroadcast(): Promise<{
       );
       sent += 1;
       await fetch(
-        `${SUPABASE_URL}/rest/v1/push_subscriptions?endpoint=eq.${encodeURIComponent(row.endpoint)}`,
+        `${baseUrl}/rest/v1/push_subscriptions?endpoint=eq.${encodeURIComponent(row.endpoint)}`,
         {
           method: 'PATCH',
           headers: getSupabaseRestHeaders(),
@@ -646,7 +760,7 @@ export async function deleteUserPushSubscription(
   const filter = endpoint
     ? `user_id=eq.${encodeURIComponent(userId)}&endpoint=eq.${encodeURIComponent(endpoint)}`
     : `user_id=eq.${encodeURIComponent(userId)}`;
-  await fetch(`${SUPABASE_URL}/rest/v1/push_subscriptions?${filter}`, {
+  await fetch(`${getSupabaseUrl()}/rest/v1/push_subscriptions?${filter}`, {
     method: 'DELETE',
     headers: getSupabaseRestHeaders(userToken),
   }).catch(() => {});
@@ -683,9 +797,16 @@ export async function deliverPushRows(
         );
         sent += 1;
       } catch (err) {
-        const statusCode = (err as { statusCode?: number } | null)?.statusCode;
+        const typedErr = err as { statusCode?: number; body?: string; message?: string } | null;
+        const statusCode = typedErr?.statusCode;
         if (statusCode === 404 || statusCode === 410) {
           expiredEndpoints.push(sub.endpoint);
+        } else {
+          console.warn(
+            'web-push delivery error:',
+            statusCode || 'unknown',
+            typedErr?.body || typedErr?.message || err
+          );
         }
       }
     })

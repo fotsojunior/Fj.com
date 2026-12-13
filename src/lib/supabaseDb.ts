@@ -183,9 +183,9 @@ export async function insertSupabaseNotification(params: {
   contextTitle?: string;
   relatedId?: string;
   createdAt?: string;
-}): Promise<void> {
+}): Promise<boolean> {
   if (!params.recipientUid || !params.senderUid || params.recipientUid === params.senderUid) {
-    return;
+    return false;
   }
 
   const nowIso = params.createdAt || new Date().toISOString();
@@ -196,7 +196,7 @@ export async function insertSupabaseNotification(params: {
   const safeAvatar = sanitizeMediaUrl(params.senderAvatarUrl || '').slice(0, 1000);
   const safeRelated = (params.relatedId || '').slice(0, 128);
 
-  const { error } = await supabase.from('notifications').insert({
+  let { error } = await supabase.from('notifications').insert({
     recipient_uid: params.recipientUid,
     sender_uid: params.senderUid,
     sender_name: safeSenderName,
@@ -218,7 +218,7 @@ export async function insertSupabaseNotification(params: {
     (error.code === '23514' || String(error.message || '').toLowerCase().includes('check'))
   ) {
     const taggedContext = `[${params.type}] ${safeContext}`.trim().slice(0, 120);
-    await supabase.from('notifications').insert({
+    const fallbackRes = await supabase.from('notifications').insert({
       recipient_uid: params.recipientUid,
       sender_uid: params.senderUid,
       sender_name: safeSenderName,
@@ -231,9 +231,16 @@ export async function insertSupabaseNotification(params: {
       read: false,
       created_at: nowIso,
     });
+    error = fallbackRes.error;
+  }
+
+  if (error) {
+    console.warn('Supabase notifications insert error:', error.code, error.message);
+    return false;
   }
 
   emitSupabaseSync('notifications');
+  return true;
 }
 
 export async function notifyFollowersAboutActivity(params: {
@@ -748,18 +755,17 @@ export async function createSupabaseServiceRequest(params: {
   const created = mapServiceRequestRow(data as Record<string, unknown>);
 
   if (params.technicianUid && params.technicianUid !== params.clientUid) {
-    await supabase.from('notifications').insert({
-      recipient_uid: params.technicianUid,
-      sender_uid: params.clientUid,
-      sender_name: params.clientName,
-      sender_avatar_url: params.senderAvatarUrl,
+    await insertSupabaseNotification({
+      recipientUid: params.technicianUid,
+      senderUid: params.clientUid,
+      senderName: params.clientName,
+      senderAvatarUrl: params.senderAvatarUrl,
       type: 'service_request',
-      title: `Nouvelle demande de service de ${params.clientName}`.slice(0, 120),
-      body: params.description.slice(0, 300),
-      context_title: `${params.category} · ${params.city}`.slice(0, 120),
-      related_id: created.id,
-      read: false,
-      created_at: nowIso,
+      title: `Nouvelle demande de service de ${params.clientName}`,
+      body: params.description,
+      contextTitle: `${params.category} · ${params.city}`,
+      relatedId: created.id,
+      createdAt: nowIso,
     });
   }
 
@@ -800,18 +806,17 @@ export async function updateSupabaseServiceRequestStatus(params: {
   }
 
   if (params.recipientUid && params.recipientUid !== params.actorUid) {
-    await supabase.from('notifications').insert({
-      recipient_uid: params.recipientUid,
-      sender_uid: params.actorUid,
-      sender_name: params.actorName,
-      sender_avatar_url: params.actorAvatarUrl,
+    await insertSupabaseNotification({
+      recipientUid: params.recipientUid,
+      senderUid: params.actorUid,
+      senderName: params.actorName,
+      senderAvatarUrl: params.actorAvatarUrl,
       type: 'service_response',
-      title: params.notificationTitle.slice(0, 120),
-      body: params.notificationBody.slice(0, 300),
-      context_title: params.contextTitle.slice(0, 120),
-      related_id: params.requestId,
-      read: false,
-      created_at: nowIso,
+      title: params.notificationTitle,
+      body: params.notificationBody,
+      contextTitle: params.contextTitle,
+      relatedId: params.requestId,
+      createdAt: nowIso,
     });
   }
 
@@ -843,18 +848,17 @@ export async function sendSupabaseServiceRequestResponse(params: {
   }
 
   if (params.clientUid && params.clientUid !== params.actorUid) {
-    await supabase.from('notifications').insert({
-      recipient_uid: params.clientUid,
-      sender_uid: params.actorUid,
-      sender_name: params.actorName,
-      sender_avatar_url: params.actorAvatarUrl,
+    await insertSupabaseNotification({
+      recipientUid: params.clientUid,
+      senderUid: params.actorUid,
+      senderName: params.actorName,
+      senderAvatarUrl: params.actorAvatarUrl,
       type: 'service_response',
-      title: `Réponse de ${params.actorName} à votre demande`.slice(0, 120),
-      body: params.responseNote.slice(0, 300),
-      context_title: params.contextTitle.slice(0, 120),
-      related_id: params.requestId,
-      read: false,
-      created_at: nowIso,
+      title: `Réponse de ${params.actorName} à votre demande`,
+      body: params.responseNote,
+      contextTitle: params.contextTitle,
+      relatedId: params.requestId,
+      createdAt: nowIso,
     });
   }
 
@@ -961,18 +965,17 @@ export async function sendSupabaseFjMessage(params: {
   const created = mapFjMessageRow(data as Record<string, unknown>);
 
   if (params.recipientUid && params.recipientUid !== params.senderUid) {
-    await supabase.from('notifications').insert({
-      recipient_uid: params.recipientUid,
-      sender_uid: params.senderUid,
-      sender_name: params.senderName,
-      sender_avatar_url: params.senderAvatarUrl,
+    await insertSupabaseNotification({
+      recipientUid: params.recipientUid,
+      senderUid: params.senderUid,
+      senderName: params.senderName,
+      senderAvatarUrl: params.senderAvatarUrl,
       type: 'message',
-      title: (params.notificationTitle || `Nouveau message de ${params.senderName}`).slice(0, 120),
-      body: params.text.slice(0, 300),
-      context_title: (params.contextTitle || 'Discussion FJ Cameroun').slice(0, 120),
-      related_id: created.id,
-      read: false,
-      created_at: nowIso,
+      title: params.notificationTitle || `Nouveau message de ${params.senderName}`,
+      body: params.text,
+      contextTitle: params.contextTitle || 'Discussion FJ Cameroun',
+      relatedId: created.id,
+      createdAt: nowIso,
     });
   }
 
@@ -1299,7 +1302,7 @@ export async function toggleSupabaseFollow(params: {
     throw new Error(formatSupabaseError(error, 'Impossible de vous abonner pour le moment.'));
   }
 
-  void insertSupabaseNotification({
+  await insertSupabaseNotification({
     recipientUid: params.targetTechId,
     senderUid: params.followerUid,
     senderName: params.followerName || 'Membre FJ',
@@ -1407,7 +1410,7 @@ export async function createSupabaseReview(params: {
   }
   const created = mapReviewRow(data as Record<string, unknown>);
   if (params.technicianId && params.technicianId !== params.authorUid) {
-    void insertSupabaseNotification({
+    await insertSupabaseNotification({
       recipientUid: params.technicianId,
       senderUid: params.authorUid,
       senderName: params.authorName,
@@ -1576,22 +1579,24 @@ export async function createSupabaseOrder(params: {
   }
   const created = mapOrderRow(data as Record<string, unknown>);
   if (Array.isArray(params.sellerNotices) && params.sellerNotices.length > 0) {
-    for (const notice of params.sellerNotices) {
-      if (notice.ownerUid && notice.ownerUid !== params.buyerUid) {
-        void insertSupabaseNotification({
-          recipientUid: notice.ownerUid,
-          senderUid: params.buyerUid,
-          senderName: params.buyerName,
-          senderAvatarUrl: params.buyerAvatarUrl,
-          type: 'order',
-          title: `Nouvelle commande de ${params.buyerName}`,
-          body: notice.summary,
-          contextTitle: `${params.city} · ${params.deliveryAddress}`,
-          relatedId: created.id,
-          createdAt: nowIso,
-        });
-      }
-    }
+    await Promise.allSettled(
+      params.sellerNotices
+        .filter((notice) => notice.ownerUid && notice.ownerUid !== params.buyerUid)
+        .map((notice) =>
+          insertSupabaseNotification({
+            recipientUid: notice.ownerUid,
+            senderUid: params.buyerUid,
+            senderName: params.buyerName,
+            senderAvatarUrl: params.buyerAvatarUrl,
+            type: 'order',
+            title: `Nouvelle commande de ${params.buyerName}`,
+            body: notice.summary,
+            contextTitle: `${params.city} · ${params.deliveryAddress}`,
+            relatedId: created.id,
+            createdAt: nowIso,
+          })
+        )
+    );
   }
   emitSupabaseSync('orders');
   return created;
@@ -1718,7 +1723,7 @@ export async function createSupabaseQuote(params: {
   }
   const created = mapQuoteRow(data as Record<string, unknown>);
   if (params.companyOwnerUid && params.companyOwnerUid !== params.clientUid) {
-    void insertSupabaseNotification({
+    await insertSupabaseNotification({
       recipientUid: params.companyOwnerUid,
       senderUid: params.clientUid,
       senderName: params.clientName,
@@ -1800,7 +1805,7 @@ export async function toggleSupabaseVideoLike(params: {
   }
   if (params.videoAuthorUid && params.videoAuthorUid !== params.userUid) {
     const cleanLiker = (params.likerName || 'Un membre FJ').trim();
-    void insertSupabaseNotification({
+    await insertSupabaseNotification({
       recipientUid: params.videoAuthorUid,
       senderUid: params.userUid,
       senderName: cleanLiker,
@@ -1861,7 +1866,7 @@ export async function createSupabaseVideoComment(params: {
     );
   }
   if (params.videoAuthorUid && params.videoAuthorUid !== params.authorUid) {
-    void insertSupabaseNotification({
+    await insertSupabaseNotification({
       recipientUid: params.videoAuthorUid,
       senderUid: params.authorUid,
       senderName: params.authorName,

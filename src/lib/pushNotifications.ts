@@ -366,15 +366,54 @@ async function fetchVapidPublicKey(): Promise<string> {
   return data.publicKey;
 }
 
-export async function isBrowserPushSubscribed(): Promise<boolean> {
+async function waitForActiveServiceWorker(
+  timeoutMs = 5000
+): Promise<ServiceWorkerRegistration | null> {
+  const reg = await registerAppServiceWorker();
+  if (!reg) return null;
+  if (reg.active) return reg;
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return reg;
+
+  try {
+    const readyReg = await Promise.race<ServiceWorkerRegistration | null>([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), timeoutMs)),
+    ]);
+    return readyReg || reg;
+  } catch {
+    return reg;
+  }
+}
+
+export async function isBrowserPushSubscribed(user?: User | null): Promise<boolean> {
   if (!isWebPushSupported() || Notification.permission !== 'granted') {
     return false;
   }
   try {
-    const reg = await registerAppServiceWorker();
+    const reg = await waitForActiveServiceWorker(2500);
     if (!reg) return false;
     const sub = await reg.pushManager.getSubscription();
-    return Boolean(sub);
+    if (!sub) return false;
+
+    if (user) {
+      try {
+        const idToken = await user.getIdToken();
+        if (idToken) {
+          const resp = await fetch('/api/push/status', {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${idToken}` },
+            cache: 'no-store',
+          });
+          if (resp.ok) {
+            const data = (await resp.json()) as { subscribed?: boolean };
+            return Boolean(data.subscribed);
+          }
+        }
+      } catch {
+        // Fall back to local subscription check on transient network issues
+      }
+    }
+    return true;
   } catch {
     return false;
   }
@@ -428,7 +467,7 @@ export async function ensureWebPushSubscribed(
     };
   }
 
-  const reg = await registerAppServiceWorker();
+  const reg = await waitForActiveServiceWorker();
   if (!reg) {
     await recordAppVisitAndScheduleReengagement(user).catch(() => {});
     return {
@@ -515,7 +554,7 @@ export async function ensureWebPushSubscribed(
       reason:
         errMsg && errMsg !== 'Mode notifications directes actif.'
           ? errMsg
-          : 'Notifications directes actives (pour les recevoir application fermée, configurez les clés VAPID sur le serveur).',
+          : 'Alertes activées tant que l’application est ouverte. Les alertes en arrière-plan seront actives dès que le service push du serveur sera configuré.',
     };
   }
 }
@@ -545,9 +584,10 @@ export async function disableWebPushSubscription(user: User | null): Promise<voi
   }
 }
 
-export async function sendTestPushNotification(user: User): Promise<void> {
-  const idToken = await user.getIdToken();
-  const resp = await fetch('/api/push/test', {
+export async function sendTestPushNotification(user: User): Promise<{ mode: 'server-push' | 'local' }> {
+  await ensureWebPushSubscribed(user, true);
+  let idToken = await user.getIdToken();
+  let resp = await fetch('/api/push/test', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${idToken}`,
@@ -555,18 +595,30 @@ export async function sendTestPushNotification(user: User): Promise<void> {
     },
     body: JSON.stringify({}),
   });
-  if (!resp.ok) {
-    const shownLocally = await showLocalSystemNotification({
-      title: 'FJ Cameroun · Notifications actives',
-      body: 'Vos notifications en temps réel sont actives pour vos messages, publications et abonnements.',
-      tag: 'fj-local-test',
+  if (resp.status === 401) {
+    idToken = await user.getIdToken(true);
+    resp = await fetch('/api/push/test', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
     });
-    if (shownLocally) {
-      return;
-    }
-    const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errBody.error || "Impossible d'envoyer la notification de test.");
   }
+  if (resp.ok) {
+    return { mode: 'server-push' };
+  }
+  const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
+  const shownLocally = await showLocalSystemNotification({
+    title: 'FJ Cameroun · Notifications actives',
+    body: 'Vos alertes en direct sont actives sur cet appareil.',
+    tag: 'fj-local-test',
+  });
+  if (shownLocally && resp.status >= 500) {
+    return { mode: 'local' };
+  }
+  throw new Error(errBody.error || "Impossible d'envoyer la notification de test.");
 }
 
 export function dispatchBackgroundPushNotification(
@@ -576,8 +628,8 @@ export function dispatchBackgroundPushNotification(
   if (!user || !payload.recipientUid || payload.recipientUid === user.uid) return;
   void (async () => {
     try {
-      const idToken = await user.getIdToken();
-      await fetch('/api/push/notify', {
+      let idToken = await user.getIdToken();
+      let resp = await fetch('/api/push/notify', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${idToken}`,
@@ -585,8 +637,43 @@ export function dispatchBackgroundPushNotification(
         },
         body: JSON.stringify(payload),
       });
+      if (resp.status === 401) {
+        idToken = await user.getIdToken(true);
+        resp = await fetch('/api/push/notify', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+        });
+      }
+      if (!resp.ok) {
+        console.warn('Push notify status:', resp.status);
+      }
     } catch {
       // Background push delivery is best-effort and must never block writes
     }
   })();
+}
+
+export function dispatchBulkBackgroundPushNotifications(
+  user: User | null,
+  payloads: PushDispatchPayload[]
+): void {
+  if (!user || payloads.length === 0) return;
+  const seenRecipients = new Set<string>();
+  const uniquePayloads = payloads
+    .filter((p) => {
+      if (!p.recipientUid || p.recipientUid === user.uid || seenRecipients.has(p.recipientUid)) {
+        return false;
+      }
+      seenRecipients.add(p.recipientUid);
+      return true;
+    })
+    .slice(0, 25);
+
+  for (const item of uniquePayloads) {
+    dispatchBackgroundPushNotification(user, item);
+  }
 }

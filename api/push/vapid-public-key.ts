@@ -48,8 +48,12 @@ export default function handler(req: ServerlessRequest, res: ServerlessResponse)
       return;
     }
 
-    const publicKey = (process.env.VAPID_PUBLIC_KEY || '').trim();
-    const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
+    const stripQuotes = (v: string) =>
+      (v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))
+        ? v.slice(1, -1).trim()
+        : v;
+    const publicKey = stripQuotes((process.env.VAPID_PUBLIC_KEY || '').trim());
+    const privateKey = stripQuotes((process.env.VAPID_PRIVATE_KEY || '').trim());
     if (!publicKey || !privateKey) {
       writeJson(res, 503, {
         error: 'Notifications en arrière-plan non disponibles sur le serveur.',
