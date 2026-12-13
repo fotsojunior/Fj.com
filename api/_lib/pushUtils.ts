@@ -609,7 +609,7 @@ export async function runDailyReengagementBroadcast(): Promise<{
           tag: `fj-reengagement-${nextCount}`,
           forceShow: true,
         }),
-        { TTL: 86_400, urgency: 'normal' }
+        { TTL: 86_400, urgency: 'high' }
       );
       sent += 1;
       await fetch(

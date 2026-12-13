@@ -16,12 +16,21 @@ import {
   X,
 } from 'lucide-react';
 import { formatRelativeTimeFr } from '../lib/notifications';
+import {
+  ensureWebPushSubscribed,
+  getWebPushPermission,
+  isBrowserPushSubscribed,
+  type WebPushPermission,
+} from '../lib/pushNotifications';
+import type { AppUser } from '../lib/supabase';
 import type { AppNotification, NotificationType } from '../types';
 import { StoryAvatarVisual } from './StoryAvatarVisual';
 
 interface NotificationsPanelProps {
   isOpen: boolean;
   notifications: AppNotification[];
+  currentUser?: AppUser | null;
+  onNotify?: (msg: string) => void;
   onClose: () => void;
   onSelectNotification: (notification: AppNotification) => void;
   onMarkAllRead: () => Promise<void>;
@@ -121,6 +130,8 @@ function getNotificationMeta(type: NotificationType): {
 export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
   isOpen,
   notifications,
+  currentUser = null,
+  onNotify,
   onClose,
   onSelectNotification,
   onMarkAllRead,
@@ -128,6 +139,12 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
 }) => {
   const [filter, setFilter] = useState<FilterMode>('all');
   const [markingAll, setMarkingAll] = useState(false);
+  const [pushPermission, setPushPermission] = useState<WebPushPermission>(() =>
+    getWebPushPermission()
+  );
+  const [pushSubscribed, setPushSubscribed] = useState<boolean>(true);
+  const [enablingPush, setEnablingPush] = useState(false);
+  const [pushInfoMessage, setPushInfoMessage] = useState<string | null>(null);
 
   const unreadCount = useMemo(
     () => notifications.filter((n) => !n.read).length,
@@ -145,6 +162,12 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    setPushPermission(getWebPushPermission());
+    setPushInfoMessage(null);
+    void isBrowserPushSubscribed()
+      .then((sub) => setPushSubscribed(sub))
+      .catch(() => setPushSubscribed(false));
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -153,6 +176,24 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
+
+  const handleEnableSystemPush = async () => {
+    if (enablingPush) return;
+    setEnablingPush(true);
+    setPushInfoMessage(null);
+    try {
+      const res = await ensureWebPushSubscribed(currentUser, true);
+      setPushPermission(res.permission);
+      setPushSubscribed(res.subscribed);
+      if (res.subscribed) {
+        onNotify?.('Notifications en haut du téléphone activées (même application fermée).');
+      } else if (res.reason) {
+        setPushInfoMessage(res.reason);
+      }
+    } finally {
+      setEnablingPush(false);
+    }
+  };
 
   const handleMarkAll = async () => {
     if (unreadCount === 0 || markingAll) return;
@@ -214,6 +255,40 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Mobile System Push Activation Banner */}
+        {(pushPermission !== 'granted' || !pushSubscribed) && (
+          <div className="px-4 py-2.5 border-b border-slate-200 dark:border-white/10 bg-blue-50/80 dark:bg-[#132955]/90 flex flex-col gap-2">
+            {pushPermission === 'unsupported' ? (
+              <p className="text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
+                Sur iPhone / iPad, touchez <strong>Installer FJ-Tech</strong> (Partager → Sur l&apos;écran d&apos;accueil) pour recevoir les alertes en haut du téléphone.
+              </p>
+            ) : pushPermission === 'denied' ? (
+              <p className="text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
+                Notifications bloquées sur cet appareil : ouvrez les réglages du navigateur pour autoriser <strong>fj-tech.cc</strong>.
+              </p>
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] text-slate-700 dark:text-slate-200 leading-snug">
+                  Recevez vos alertes en haut du téléphone même lorsque l&apos;application est fermée.
+                </p>
+                <button
+                  type="button"
+                  disabled={enablingPush}
+                  onClick={() => void handleEnableSystemPush()}
+                  className="shrink-0 min-h-[34px] px-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                >
+                  {enablingPush ? 'Activation...' : 'Activer'}
+                </button>
+              </div>
+            )}
+            {pushInfoMessage && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
+                {pushInfoMessage}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Segmented Filter Tabs */}
         <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50 dark:border-white/10 dark:bg-[#0B1936]/70">

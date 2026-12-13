@@ -261,6 +261,9 @@ export async function showLocalSystemNotification(params: {
         icon: '/pwa-192x192.png',
         badge: '/pwa-192x192.png',
         tag,
+        renotify: true,
+        silent: false,
+        vibrate: [200, 100, 200],
         data: {
           url: params.url || '/?tab=compte&subtab=requests',
           type: params.type || 'message',
@@ -268,7 +271,7 @@ export async function showLocalSystemNotification(params: {
           senderUid: params.senderUid || '',
           senderName: params.senderName || '',
         },
-      });
+      } as NotificationOptions & { renotify?: boolean; vibrate?: number[] });
       return true;
     }
   } catch {
@@ -500,15 +503,19 @@ export async function ensureWebPushSubscribed(
       subscribed: true,
       mode: 'web-push',
     };
-  } catch {
+  } catch (err) {
     await recordAppVisitAndScheduleReengagement(user).catch(() => {});
+    const errMsg = err instanceof Error && err.message ? err.message : '';
     // Graceful fallback: browser system notifications work automatically via Supabase Realtime
     return {
       ok: true,
       permission: 'granted',
       subscribed: false,
       mode: 'realtime-local',
-      reason: 'Notifications automatiques en temps réel actives.',
+      reason:
+        errMsg && errMsg !== 'Mode notifications directes actif.'
+          ? errMsg
+          : 'Notifications directes actives (pour les recevoir application fermée, configurez les clés VAPID sur le serveur).',
     };
   }
 }

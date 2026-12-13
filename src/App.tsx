@@ -3438,59 +3438,42 @@ export default function App() {
     };
 
     const syncIfGranted = (perm: string) => {
+      if (perm === 'granted' || perm === 'denied') {
+        markPromptHandled();
+      }
       if (perm === 'granted') {
         void ensureWebPushSubscribed(currentUserRef.current, false).catch(() => {});
         void recordAppVisitAndScheduleReengagement(currentUserRef.current, true).catch(() => {});
       }
     };
 
-    const attachGestureFallback = () => {
+    const handleFirstGesture = () => {
+      if (cleanupListeners) {
+        cleanupListeners();
+        cleanupListeners = null;
+      }
       if (cancelled || Notification.permission !== 'default') return;
-      const handleFirstGesture = () => {
-        if (cleanupListeners) {
-          cleanupListeners();
-          cleanupListeners = null;
-        }
-        markPromptHandled();
-        void requestSystemNotificationPermission()
-          .then(syncIfGranted)
-          .catch(() => {});
-      };
-
-      window.addEventListener('pointerdown', handleFirstGesture, { capture: true, once: true, passive: true });
-      window.addEventListener('click', handleFirstGesture, { capture: true, once: true });
-      window.addEventListener('touchend', handleFirstGesture, { capture: true, once: true, passive: true });
-      window.addEventListener('keydown', handleFirstGesture, { capture: true, once: true });
-
-      cleanupListeners = () => {
-        window.removeEventListener('pointerdown', handleFirstGesture, true);
-        window.removeEventListener('click', handleFirstGesture, true);
-        window.removeEventListener('touchend', handleFirstGesture, true);
-        window.removeEventListener('keydown', handleFirstGesture, true);
-      };
+      void requestSystemNotificationPermission()
+        .then((perm) => {
+          if (cancelled) return;
+          syncIfGranted(perm);
+        })
+        .catch(() => {});
     };
 
-    const startedAt = Date.now();
-    void requestSystemNotificationPermission()
-      .then((perm) => {
-        if (cancelled) return;
-        if (perm === 'granted' || perm === 'denied') {
-          markPromptHandled();
-          syncIfGranted(perm);
-          return;
-        }
-        // Browser silently blocked unprompted call (Safari/Firefox require user gesture) -> trigger automatically on first interaction
-        if (Date.now() - startedAt < 250) {
-          attachGestureFallback();
-        } else {
-          markPromptHandled();
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          attachGestureFallback();
-        }
-      });
+    // Mobile browsers (Android Chrome / Safari) ignore unprompted permission calls on load:
+    // trigger cleanly on the user's very first tap/interaction so the system banner prompt actually appears.
+    window.addEventListener('pointerdown', handleFirstGesture, { capture: true, once: true, passive: true });
+    window.addEventListener('click', handleFirstGesture, { capture: true, once: true });
+    window.addEventListener('touchend', handleFirstGesture, { capture: true, once: true, passive: true });
+    window.addEventListener('keydown', handleFirstGesture, { capture: true, once: true });
+
+    cleanupListeners = () => {
+      window.removeEventListener('pointerdown', handleFirstGesture, true);
+      window.removeEventListener('click', handleFirstGesture, true);
+      window.removeEventListener('touchend', handleFirstGesture, true);
+      window.removeEventListener('keydown', handleFirstGesture, true);
+    };
 
     return () => {
       cancelled = true;
@@ -5389,6 +5372,8 @@ export default function App() {
       <NotificationsPanel
         isOpen={notificationsOpen}
         notifications={allNotifications}
+        currentUser={currentUser}
+        onNotify={showToast}
         onClose={() => setNotificationsOpen(false)}
         onSelectNotification={handleOpenNotification}
         onMarkAllRead={markAllNotificationsRead}

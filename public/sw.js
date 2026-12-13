@@ -1,5 +1,5 @@
 /* FJ Cameroun Service Worker — Offline Shell Cache + Real-Time Web Push + Daily Re-engagement */
-const CACHE_NAME = 'fj-cameroun-shell-v8';
+const CACHE_NAME = 'fj-cameroun-shell-v9';
 const MAX_SHELL_CACHE_ENTRIES = 80;
 const DB_NAME = 'fj_bg_sync_db';
 const DB_VERSION = 1;
@@ -282,6 +282,7 @@ async function checkAndTriggerLocalReengagement() {
       badge: '/pwa-192x192.png',
       tag: `fj-reengagement-${nextCount}`,
       renotify: true,
+      silent: false,
       vibrate: [200, 100, 200],
       data: {
         url: 'https://www.fj-tech.cc/',
@@ -394,6 +395,7 @@ self.addEventListener('push', (event) => {
         badge: '/pwa-192x192.png',
         tag,
         renotify: true,
+        silent: false,
         vibrate: [200, 100, 200],
         data: {
           url: rawUrl,
