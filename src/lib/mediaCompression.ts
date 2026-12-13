@@ -1,4 +1,9 @@
 import { uploadBlobToFjTechMedia } from './supabase';
+import {
+  buildMediaDownloadHref,
+  buildSameOriginMediaDownloadProxyHref,
+  isSupabaseStoragePublicUrl,
+} from './url';
 import { warmUpcomingVideos } from './videoPreloader';
 
 export const MAX_VIDEO_OUTPUT_BYTES = 15 * 1024 * 1024; // 15 Mo cible après compression 720p
@@ -168,6 +173,13 @@ function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality: numb
   });
 }
 
+export function isSupportedImageFile(file: File): boolean {
+  const normalizedType = (file.type || '').split(';')[0].trim().toLowerCase();
+  if (normalizedType === 'image/svg+xml') return false;
+  if (normalizedType.startsWith('image/')) return true;
+  return /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|jfif)$/i.test(file.name || '');
+}
+
 export async function compressImageFile(
   file: File,
   options: { maxDimension?: number; quality?: number } = {}
@@ -175,8 +187,10 @@ export async function compressImageFile(
   const maxDimension = options.maxDimension ?? 1080;
   const quality = options.quality ?? 0.78;
 
-  const normalizedType = file.type.split(';')[0].trim().toLowerCase();
-  if (!normalizedType.startsWith('image/') || normalizedType === 'image/svg+xml') {
+  if (!Number.isFinite(file.size) || file.size <= 0) {
+    throw new Error('Ce fichier image est vide.');
+  }
+  if (!isSupportedImageFile(file)) {
     throw new Error('Veuillez sélectionner un fichier image valide (JPG, PNG, WebP).');
   }
 
@@ -221,7 +235,12 @@ export async function compressImageFile(
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
         const el = new Image();
         el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error('Impossible de lire cette image.'));
+        el.onerror = () =>
+          reject(
+            new Error(
+              'Impossible de lire ce format photo sur votre appareil. Essayez une photo JPG, PNG ou WebP.'
+            )
+          );
         el.src = objectUrl;
       });
       const scale = Math.min(1, maxDimension / Math.max(img.width, img.height));
@@ -1633,6 +1652,8 @@ function inferExtensionFromMime(mimeType: string, fallback = 'mp4'): string {
   if (clean === 'image/webp') return 'webp';
   if (clean === 'image/jpeg' || clean === 'image/jpg') return 'jpg';
   if (clean === 'image/png') return 'png';
+  if (clean === 'image/gif') return 'gif';
+  if (clean === 'image/avif') return 'avif';
   return fallback;
 }
 
@@ -1647,7 +1668,57 @@ function triggerAnchorDownload(href: string, filename: string, openInNewTab = fa
   link.style.display = 'none';
   document.body.appendChild(link);
   link.click();
-  document.body.removeChild(link);
+  // Delay DOM cleanup so iOS Safari and mobile WebViews don't abort the download mid-dispatch
+  window.setTimeout(() => {
+    try {
+      link.remove();
+    } catch {
+      // ignore cleanup errors
+    }
+  }, 1500);
+}
+
+function isStandaloneIosDevice(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIos =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (!isIos) return false;
+  const standalone =
+    (window.navigator as Navigator & { standalone?: boolean }).standalone === true ||
+    window.matchMedia?.('(display-mode: standalone)').matches === true;
+  return Boolean(standalone);
+}
+
+async function saveDownloadedBlobToDevice(
+  blob: Blob,
+  filename: string,
+  mimeType: string
+): Promise<void> {
+  if (isStandaloneIosDevice() && typeof navigator.share === 'function') {
+    try {
+      const file = new File([blob], filename, { type: mimeType || blob.type || 'application/octet-stream' });
+      const canShareFiles =
+        typeof navigator.canShare !== 'function' || navigator.canShare({ files: [file] });
+      if (canShareFiles) {
+        await navigator.share({
+          files: [file],
+          title: filename,
+        });
+        return;
+      }
+    } catch (shareErr) {
+      if (shareErr instanceof Error && shareErr.name === 'AbortError') {
+        return;
+      }
+      // Fall through to anchor download if share fails
+    }
+  }
+
+  const blobUrl = URL.createObjectURL(blob);
+  triggerAnchorDownload(blobUrl, filename);
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
 }
 
 class MediaDownloadHttpError extends Error {
@@ -1657,7 +1728,7 @@ class MediaDownloadHttpError extends Error {
   }
 }
 
-const DOWNLOAD_SLICE_BYTES = 4 * 1024 * 1024; // 4 Mo per HTTP Range slice (avoids 32 Mo proxy cutoffs & enables exact byte resume)
+const DOWNLOAD_SLICE_BYTES = 4 * 1024 * 1024; // 4 Mo per HTTP Range resume slice
 
 function parseTotalFromContentRange(header: string | null): number {
   if (!header) return 0;
@@ -1698,10 +1769,152 @@ async function readResponseBytesResumable(
   return bytesRead;
 }
 
+async function fetchMediaBytesResumable(
+  fetchUrl: string,
+  mode: RequestMode,
+  emitPct: (pct: number) => void
+): Promise<{ blob: Blob; mime: string }> {
+  const parts: BlobPart[] = [];
+  let received = 0;
+  let total = 0;
+  let cleanMime = '';
+
+  // Step 1: Simple GET without custom Range header first (avoids CORS preflight failures on photos/CDNs)
+  const initialResp = await fetch(fetchUrl, {
+    cache: 'no-store',
+    mode,
+  });
+
+  if (initialResp.status === 404) {
+    throw new MediaDownloadHttpError('Ce fichier média est introuvable.');
+  }
+  if (!initialResp.ok) {
+    throw new Error(`HTTP ${initialResp.status}`);
+  }
+
+  const initMime = (initialResp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (initMime === 'application/json' || initMime === 'text/html') {
+    throw new MediaDownloadHttpError('Ce fichier média n’est plus disponible.');
+  }
+  if (initMime) cleanMime = initMime;
+
+  const initLen = Number(initialResp.headers.get('content-length') || 0);
+  if (Number.isFinite(initLen) && initLen > 0) {
+    total = initLen;
+  }
+
+  try {
+    await readResponseBytesResumable(initialResp, (chunk) => {
+      parts.push(chunk as BlobPart);
+      received += chunk.byteLength;
+      if (total > 0) {
+        emitPct((received / total) * 100);
+      } else {
+        emitPct(Math.min(85, 10 + Math.round(received / (256 * 1024))));
+      }
+    });
+  } catch (streamErr) {
+    if (received === 0) throw streamErr;
+    // Partial stream received: fall through to Range resume loop below
+  }
+
+  if (total === 0 && received > 0) {
+    total = received;
+  }
+
+  // Step 2: If connection dropped mid-stream with remaining bytes, resume via HTTP Range
+  let stalledRetries = 0;
+  while (total > 0 && received < total) {
+    const rangeEnd = Math.min(total - 1, received + DOWNLOAD_SLICE_BYTES - 1);
+    const rangeHeader = `bytes=${received}-${rangeEnd}`;
+    let sliceBytesRead = 0;
+
+    try {
+      const resp = await fetch(fetchUrl, {
+        cache: 'no-store',
+        headers: { Range: rangeHeader },
+        mode,
+      });
+
+      if (resp.status === 404) {
+        throw new MediaDownloadHttpError('Ce fichier média est introuvable.');
+      }
+      if (resp.status === 416) {
+        if (received > 0) break;
+        throw new MediaDownloadHttpError('Erreur lors du téléchargement du média.');
+      }
+      if (!resp.ok && resp.status !== 206) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+
+      const respMime = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (respMime === 'application/json' || respMime === 'text/html') {
+        throw new MediaDownloadHttpError('Ce fichier média n’est plus disponible.');
+      }
+      if (!cleanMime && respMime) cleanMime = respMime;
+
+      if (resp.status === 206) {
+        const contentRangeTotal = parseTotalFromContentRange(resp.headers.get('content-range'));
+        if (contentRangeTotal > 0) total = contentRangeTotal;
+        sliceBytesRead = await readResponseBytesResumable(resp, (chunk) => {
+          parts.push(chunk as BlobPart);
+          received += chunk.byteLength;
+          if (total > 0) emitPct((received / total) * 100);
+        });
+      } else {
+        // Server ignored Range and returned 200: skip already-received bytes
+        let bytesToSkip = received;
+        sliceBytesRead = await readResponseBytesResumable(resp, (chunk) => {
+          if (bytesToSkip >= chunk.byteLength) {
+            bytesToSkip -= chunk.byteLength;
+            return;
+          }
+          const effective = bytesToSkip > 0 ? chunk.subarray(bytesToSkip) : chunk;
+          bytesToSkip = 0;
+          parts.push(effective as BlobPart);
+          received += effective.byteLength;
+          if (total > 0) emitPct((received / total) * 100);
+        });
+        if (received >= total) break;
+      }
+
+      if (sliceBytesRead === 0) {
+        stalledRetries += 1;
+        if (stalledRetries >= 4) {
+          throw new Error('Connexion interrompue pendant le téléchargement.');
+        }
+        await new Promise((r) => window.setTimeout(r, 400 * stalledRetries));
+      } else {
+        stalledRetries = 0;
+      }
+    } catch (sliceErr) {
+      if (sliceErr instanceof MediaDownloadHttpError) throw sliceErr;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        throw new MediaDownloadHttpError('Connexion Internet interrompue.');
+      }
+      stalledRetries += 1;
+      if (stalledRetries >= 4) {
+        throw sliceErr;
+      }
+      await new Promise((r) => window.setTimeout(r, 400 * stalledRetries));
+    }
+  }
+
+  if (received === 0 || parts.length === 0 || (total > 0 && received < total)) {
+    throw new MediaDownloadHttpError('Téléchargement incomplet, veuillez réessayer.');
+  }
+
+  return {
+    blob: new Blob(parts, { type: cleanMime || 'application/octet-stream' }),
+    mime: cleanMime,
+  };
+}
+
 export async function fastDownloadMedia(
   url: string,
   suggestedName: string,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  options?: { mediaKind?: 'image' | 'video' }
 ): Promise<void> {
   if (!url) {
     throw new MediaDownloadHttpError('Lien média invalide.');
@@ -1718,21 +1931,23 @@ export async function fastDownloadMedia(
       .toLowerCase()
       .replace(/[^a-z0-9-_]+/gi, '-')
       .replace(/^-+|-+$/g, '')
-      .slice(0, 48) || 'fj-cameroun-video';
-  const extMatch = /\.(mp4|webm|mov|webp|jpg|jpeg|png)(?:\?|$)/i.exec(url);
+      .slice(0, 48) || 'fj-cameroun-media';
+  const extMatch = /\.(mp4|webm|mov|webp|jpg|jpeg|png|gif|avif)(?:\?|$)/i.exec(url);
   const initialExt = extMatch ? extMatch[1].toLowerCase().replace('jpeg', 'jpg') : '';
-  const initialFilename = `${safeBase}.${initialExt || 'mp4'}`;
+  const isImageByExt = ['webp', 'jpg', 'png', 'gif', 'avif'].includes(initialExt);
+  const defaultExt =
+    options?.mediaKind === 'image' || isImageByExt
+      ? 'jpg'
+      : options?.mediaKind === 'video'
+        ? 'mp4'
+        : 'jpg';
+  const initialFilename = `${safeBase}.${initialExt || defaultExt}`;
 
   if (url.startsWith('blob:')) {
     onProgress?.(100);
     triggerAnchorDownload(url, initialFilename);
     return;
   }
-
-  const fetchUrl = url;
-  const headTotal = 0;
-  const headMime = '';
-  const supportsRange = true;
 
   let maxReportedPct = 1;
   const emitPct = (pct: number) => {
@@ -1741,132 +1956,42 @@ export async function fastDownloadMedia(
   };
 
   try {
-    const parts: BlobPart[] = [];
-    let received = 0;
-    let total = headTotal;
-    let cleanMime = headMime;
-
-    if (supportsRange) {
-      let stalledRetries = 0;
-
-      while (total === 0 || received < total) {
-        const rangeEnd =
-          total > 0
-            ? Math.min(total - 1, received + DOWNLOAD_SLICE_BYTES - 1)
-            : received + DOWNLOAD_SLICE_BYTES - 1;
-        const rangeHeader = `bytes=${received}-${rangeEnd}`;
-        let sliceBytesRead = 0;
-
-        try {
-          const resp = await fetch(fetchUrl, {
-            cache: 'no-store',
-            headers: { Range: rangeHeader },
-            mode: 'cors',
-          });
-
-          if (resp.status === 404) {
-            throw new MediaDownloadHttpError('Cette vidéo est introuvable.');
-          }
-          if (resp.status === 416) {
-            if (total > 0 && received >= total) break;
-            throw new MediaDownloadHttpError('Erreur lors du téléchargement du fichier vidéo.');
-          }
-          if (!resp.ok && resp.status !== 206) {
-            throw new Error(`HTTP ${resp.status}`);
-          }
-
-          const respMime = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-          if (respMime === 'application/json' || respMime === 'text/html') {
-            throw new MediaDownloadHttpError('Ce fichier vidéo n’est plus disponible.');
-          }
-          if (!cleanMime && respMime) cleanMime = respMime;
-
-          if (resp.status === 206) {
-            const contentRangeTotal = parseTotalFromContentRange(resp.headers.get('content-range'));
-            if (contentRangeTotal > 0) {
-              total = contentRangeTotal;
-            }
-          } else {
-            const respLen = Number(resp.headers.get('content-length') || 0);
-            if (respLen > 0) total = respLen;
-            if (received > 0) {
-              let bytesToSkip = received;
-              sliceBytesRead = await readResponseBytesResumable(resp, (chunk) => {
-                if (bytesToSkip >= chunk.byteLength) {
-                  bytesToSkip -= chunk.byteLength;
-                  return;
-                }
-                const effective = bytesToSkip > 0 ? chunk.subarray(bytesToSkip) : chunk;
-                bytesToSkip = 0;
-                parts.push(effective as BlobPart);
-                received += effective.byteLength;
-                if (total > 0) emitPct((received / total) * 100);
-              });
-              if (total > 0 && received >= total) break;
-              if (total === 0 && received > 0) break;
-              throw new Error('Flux vidéo interrompu avant la fin.');
-            }
-          }
-
-          sliceBytesRead = await readResponseBytesResumable(resp, (chunk) => {
-            parts.push(chunk as BlobPart);
-            received += chunk.byteLength;
-            if (total > 0) {
-              emitPct((received / total) * 100);
-            }
-          });
-
-          if (resp.status === 200) {
-            if (total === 0 && received > 0) {
-              total = received;
-            }
-            if (received >= total) break;
-          }
-
-          if (sliceBytesRead === 0) {
-            stalledRetries += 1;
-            if (stalledRetries >= 6) {
-              throw new Error('Connexion interrompue pendant le téléchargement.');
-            }
-            await new Promise((r) => window.setTimeout(r, Math.min(2500, 350 * stalledRetries)));
-          } else {
-            stalledRetries = 0;
-          }
-        } catch (sliceErr) {
-          if (sliceErr instanceof MediaDownloadHttpError) throw sliceErr;
-          if (typeof navigator !== 'undefined' && !navigator.onLine) {
-            throw new MediaDownloadHttpError('Connexion Internet interrompue.');
-          }
-          if (sliceBytesRead > 0) {
-            stalledRetries = 0;
-          } else {
-            stalledRetries += 1;
-          }
-          if (stalledRetries >= 6) {
-            throw sliceErr;
-          }
-          await new Promise((r) => window.setTimeout(r, Math.min(2500, 350 * stalledRetries)));
-        }
+    let result: { blob: Blob; mime: string };
+    try {
+      result = await fetchMediaBytesResumable(url, 'cors', emitPct);
+    } catch (directErr) {
+      if (directErr instanceof MediaDownloadHttpError) {
+        throw directErr;
       }
+      // Fallback via same-origin download proxy for external CDNs without CORS headers
+      const proxyHref = buildSameOriginMediaDownloadProxyHref(url, safeBase);
+      if (!proxyHref) throw directErr;
+      result = await fetchMediaBytesResumable(proxyHref, 'same-origin', emitPct);
     }
 
-    if (received === 0 || parts.length === 0 || (total > 0 && received < total)) {
-      throw new MediaDownloadHttpError('Téléchargement incomplet, veuillez réessayer.');
-    }
-
-    const resolvedExt = initialExt || inferExtensionFromMime(cleanMime, 'mp4');
+    const fallbackExt =
+      initialExt ||
+      (result.mime.startsWith('video/')
+        ? 'mp4'
+        : result.mime.startsWith('image/')
+          ? 'jpg'
+          : defaultExt);
+    const resolvedExt = initialExt || inferExtensionFromMime(result.mime, fallbackExt);
     const filename = `${safeBase}.${resolvedExt}`;
-    const blob = new Blob(parts, { type: cleanMime || 'video/mp4' });
+    const resolvedMime =
+      result.mime || (resolvedExt === 'mp4' || resolvedExt === 'webm' ? `video/${resolvedExt}` : 'image/jpeg');
 
     onProgress?.(100);
-    const blobUrl = URL.createObjectURL(blob);
-    triggerAnchorDownload(blobUrl, filename);
-    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    await saveDownloadedBlobToDevice(result.blob, filename, resolvedMime);
   } catch (err) {
     if (err instanceof MediaDownloadHttpError) {
       throw err;
     }
+    // Final native attachment fallback (forces Content-Disposition: attachment without leaving the app in a broken tab)
+    const fallbackHref = isSupabaseStoragePublicUrl(url)
+      ? buildMediaDownloadHref(url, safeBase)
+      : buildSameOriginMediaDownloadProxyHref(url, safeBase) || url;
     onProgress?.(100);
-    triggerAnchorDownload(url, initialFilename, true);
+    triggerAnchorDownload(fallbackHref, initialFilename, false);
   }
 }

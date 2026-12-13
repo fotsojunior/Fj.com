@@ -34,13 +34,14 @@ import {
 import { dispatchBackgroundPushNotification } from '../lib/pushNotifications';
 import {
   compressImageFile,
+  fastDownloadMedia,
   formatFileSize,
   uploadCompressedMedia,
   type CompressedImageResult,
 } from '../lib/mediaCompression';
 import { buildProfileShareUrl } from '../lib/share';
 import { trackAnalyticsEvent } from '../lib/consentAnalytics';
-import { buildMediaDownloadHref, sanitizeMediaUrl } from '../lib/url';
+import { sanitizeMediaUrl } from '../lib/url';
 import {
   HoneypotField,
   checkFormAntiSpam,
@@ -1046,7 +1047,6 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
               Math.max(0, photos.length - 1)
             );
             const activePhotoUrl = photos[activePhotoIdx];
-            const downloadHref = buildMediaDownloadHref(activePhotoUrl);
             const canEnterSellerShop =
               !activeShop && Boolean(product.shopId || product.ownerUid);
             const isHighlighted = activeShop && highlightedProductId === product.id;
@@ -1132,17 +1132,33 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
                         >
                           <Maximize2 className="w-3.5 h-3.5" />
                         </button>
-                        {downloadHref && (
-                          <a
-                            href={downloadHref}
-                            download
-                            onClick={(e) => e.stopPropagation()}
-                            className="w-8 h-8 rounded-lg bg-black/60 hover:bg-black/80 text-white flex items-center justify-center"
+                        {activePhotoUrl && (
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              try {
+                                await fastDownloadMedia(
+                                  activePhotoUrl,
+                                  `${product.title}-${activePhotoIdx + 1}`,
+                                  undefined,
+                                  { mediaKind: 'image' }
+                                );
+                                onNotify('Photo enregistrée dans vos téléchargements !');
+                              } catch (err) {
+                                onNotify(
+                                  err instanceof Error && err.message
+                                    ? err.message
+                                    : 'Impossible de télécharger cette photo.'
+                                );
+                              }
+                            }}
+                            className="w-8 h-8 rounded-lg bg-black/60 hover:bg-black/80 text-white flex items-center justify-center cursor-pointer"
                             title="Télécharger l'image"
                             aria-label="Télécharger l'image du produit"
                           >
                             <Download className="w-3.5 h-3.5" />
-                          </a>
+                          </button>
                         )}
                       </div>
                       {photos.length > 1 && (
@@ -1453,7 +1469,7 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
                       {shopLogo ? 'Changer le logo' : 'Choisir un logo'}
                       <input
                         type="file"
-                        accept="image/*"
+                        accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif"
                         onChange={handleShopLogoSelect}
                         className="sr-only"
                       />
@@ -1650,7 +1666,7 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
                       Galerie / Drive
                       <input
                         type="file"
-                        accept="image/*"
+                        accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif"
                         multiple
                         onChange={handleProductPhotosSelect}
                         className="sr-only"

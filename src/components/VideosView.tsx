@@ -619,26 +619,73 @@ export const VideosView: React.FC<VideosViewProps> = ({
   }, [playerOpenIndex, activeSlideIndex, filteredVideos, onRecordView, readyVideoIds, preloadUnlocked]);
 
   const handleFastDownload = async (video: VideoPost) => {
-    const safeUrl = sanitizeMediaUrl(video.videoUrl);
-    if (!safeUrl || downloadPctById[video.id] !== undefined) return;
-    setDownloadPctById((prev) => ({ ...prev, [video.id]: 1 }));
-    try {
-      await fastDownloadMedia(safeUrl, video.title, (pct) => {
-        setDownloadPctById((prev) => ({ ...prev, [video.id]: pct }));
-      });
-      onNotify('Vidéo enregistrée dans vos téléchargements !');
-    } catch (err) {
-      onNotify(
-        err instanceof Error && err.message
-          ? err.message
-          : 'Erreur lors du téléchargement de la vidéo.'
-      );
-    } finally {
-      setDownloadPctById((prev) => {
-        const next = { ...prev };
-        delete next[video.id];
-        return next;
-      });
+    if (downloadPctById[video.id] !== undefined) return;
+    const safeVideoUrl = sanitizeMediaUrl(video.videoUrl);
+    const safePhotoUrls = (video.photoUrls || []).map((u) => sanitizeMediaUrl(u)).filter(Boolean);
+
+    if (safeVideoUrl) {
+      setDownloadPctById((prev) => ({ ...prev, [video.id]: 1 }));
+      try {
+        await fastDownloadMedia(
+          safeVideoUrl,
+          video.title,
+          (pct) => {
+            setDownloadPctById((prev) => ({ ...prev, [video.id]: pct }));
+          },
+          { mediaKind: 'video' }
+        );
+        onNotify('Vidéo enregistrée dans vos téléchargements !');
+      } catch (err) {
+        onNotify(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Erreur lors du téléchargement de la vidéo.'
+        );
+      } finally {
+        setDownloadPctById((prev) => {
+          const next = { ...prev };
+          delete next[video.id];
+          return next;
+        });
+      }
+      return;
+    }
+
+    if (safePhotoUrls.length > 0) {
+      setDownloadPctById((prev) => ({ ...prev, [video.id]: 1 }));
+      try {
+        for (let i = 0; i < safePhotoUrls.length; i += 1) {
+          const photoUrl = safePhotoUrls[i];
+          const photoName =
+            safePhotoUrls.length > 1 ? `${video.title}-photo-${i + 1}` : video.title;
+          await fastDownloadMedia(
+            photoUrl,
+            photoName,
+            (pct) => {
+              const overall = Math.round(((i + pct / 100) / safePhotoUrls.length) * 100);
+              setDownloadPctById((prev) => ({ ...prev, [video.id]: Math.max(1, overall) }));
+            },
+            { mediaKind: 'image' }
+          );
+        }
+        onNotify(
+          safePhotoUrls.length > 1
+            ? `${safePhotoUrls.length} photos enregistrées dans vos téléchargements !`
+            : 'Photo enregistrée dans vos téléchargements !'
+        );
+      } catch (err) {
+        onNotify(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Erreur lors du téléchargement de la photo.'
+        );
+      } finally {
+        setDownloadPctById((prev) => {
+          const next = { ...prev };
+          delete next[video.id];
+          return next;
+        });
+      }
     }
   };
 
@@ -1023,7 +1070,10 @@ export const VideosView: React.FC<VideosViewProps> = ({
               if (
                 msg.includes('trop volumineuse') ||
                 msg.includes('trop longue') ||
-                msg.includes('dépasse la limite')
+                msg.includes('dépasse la limite') ||
+                msg.includes('compresser') ||
+                msg.includes('pèse') ||
+                msg.includes('autorisé')
               ) {
                 setErrorMsg(msg);
                 setMediaStatus('');
@@ -1436,21 +1486,25 @@ export const VideosView: React.FC<VideosViewProps> = ({
 
           {(hasVideoMedia || hasPhotoMedia) && (
             <div className="flex items-center gap-1 shrink-0">
-              {hasVideoMedia && (
-                <button
-                  type="button"
-                  disabled={downloadPctById[video.id] !== undefined}
-                  onClick={() => handleFastDownload(video)}
-                  className="min-h-[36px] min-w-[36px] px-2 rounded-full hover:bg-slate-100 dark:hover:bg-white/10 text-slate-600 dark:text-slate-300 text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer disabled:opacity-70"
-                  title="Télécharger cette vidéo"
-                  aria-label="Télécharger cette vidéo"
-                >
-                  <Download className="w-4 h-4" />
-                  {downloadPctById[video.id] !== undefined && (
-                    <span className="tabular-nums text-[11px]">{downloadPctById[video.id]}%</span>
-                  )}
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={downloadPctById[video.id] !== undefined}
+                onClick={() => handleFastDownload(video)}
+                className="min-h-[36px] min-w-[36px] px-2 rounded-full hover:bg-slate-100 dark:hover:bg-white/10 text-slate-600 dark:text-slate-300 text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer disabled:opacity-70"
+                title={
+                  hasPhotoMedia
+                    ? safePhotoUrls.length > 1
+                      ? 'Télécharger les photos'
+                      : 'Télécharger cette photo'
+                    : 'Télécharger cette vidéo'
+                }
+                aria-label={hasPhotoMedia ? 'Télécharger la photo' : 'Télécharger cette vidéo'}
+              >
+                <Download className="w-4 h-4" />
+                {downloadPctById[video.id] !== undefined && (
+                  <span className="tabular-nums text-[11px]">{downloadPctById[video.id]}%</span>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -3744,7 +3798,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                               : `Ajouter des photos (${MAX_POST_PHOTOS - preparedPhotos.length} restante${MAX_POST_PHOTOS - preparedPhotos.length > 1 ? 's' : ''})`}
                           <input
                             type="file"
-                            accept="image/*"
+                            accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif"
                             multiple
                             disabled={preparingPhotos}
                             onChange={handlePhotoFilesChange}
@@ -3790,7 +3844,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                           </span>
                           <input
                             type="file"
-                            accept="video/*"
+                            accept="video/*,.mp4,.mov,.webm,.mkv,.3gp,.m4v,.avi"
                             onChange={handleVideoFileChange}
                             className="sr-only"
                           />
@@ -3875,7 +3929,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
                                   Changer
                                   <input
                                     type="file"
-                                    accept="video/*"
+                                    accept="video/*,.mp4,.mov,.webm,.mkv,.3gp,.m4v,.avi"
                                     onChange={handleVideoFileChange}
                                     className="sr-only"
                                   />

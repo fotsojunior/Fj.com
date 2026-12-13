@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, X } from 'lucide-react';
-import { buildMediaDownloadHref, sanitizeMediaUrl } from '../lib/url';
+import { fastDownloadMedia } from '../lib/mediaCompression';
+import { sanitizeMediaUrl } from '../lib/url';
 
 export interface LightboxPhoto {
   url: string;
@@ -19,10 +20,16 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
   onClose,
 }) => {
   const [index, setIndex] = useState(initialIndex);
+  const [downloadPct, setDownloadPct] = useState<number | null>(null);
+  const [downloadMsg, setDownloadMsg] = useState<string>('');
 
   useEffect(() => {
     setIndex(Math.min(Math.max(0, initialIndex), Math.max(0, photos.length - 1)));
   }, [initialIndex, photos.length]);
+
+  useEffect(() => {
+    setDownloadMsg('');
+  }, [index]);
 
   useEffect(() => {
     if (photos.length === 0) return;
@@ -39,7 +46,30 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
 
   const current = photos[index] || photos[0];
   const safeCurrentUrl = sanitizeMediaUrl(current.url);
-  const downloadHref = buildMediaDownloadHref(current.url);
+
+  const handleDownloadPhoto = async () => {
+    if (!safeCurrentUrl || downloadPct !== null) return;
+    setDownloadMsg('');
+    setDownloadPct(1);
+    try {
+      await fastDownloadMedia(
+        safeCurrentUrl,
+        current.caption || `fj-photo-${index + 1}`,
+        (pct) => setDownloadPct(pct),
+        { mediaKind: 'image' }
+      );
+      setDownloadMsg('Photo enregistrée !');
+      window.setTimeout(() => setDownloadMsg(''), 3000);
+    } catch (err) {
+      setDownloadMsg(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Impossible de télécharger cette photo.'
+      );
+    } finally {
+      setDownloadPct(null);
+    }
+  };
 
   return (
     <div
@@ -60,18 +90,24 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
               {index + 1} / {photos.length}
             </p>
           )}
+          {downloadMsg && (
+            <p className="text-[11px] text-emerald-300 font-semibold truncate">{downloadMsg}</p>
+          )}
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          {downloadHref && (
-            <a
-              href={downloadHref}
-              download
-              className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+          {safeCurrentUrl && (
+            <button
+              type="button"
+              disabled={downloadPct !== null}
+              onClick={handleDownloadPhoto}
+              className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-70 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               aria-label="Télécharger la photo"
             >
               <Download className="w-4 h-4" />
-              <span className="hidden sm:inline">Télécharger</span>
-            </a>
+              <span>
+                {downloadPct !== null ? `${downloadPct}%` : 'Télécharger'}
+              </span>
+            </button>
           )}
           <button
             type="button"

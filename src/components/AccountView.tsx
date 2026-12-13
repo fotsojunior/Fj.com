@@ -1712,7 +1712,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
                   Importer une photo
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif"
                     onChange={handleAvatarFileSelect}
                     className="sr-only"
                   />
@@ -1969,7 +1969,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
                   Photos (3)
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif"
                     multiple
                     onChange={handleTechPhotosSelect}
                     className="sr-only"

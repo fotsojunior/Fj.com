@@ -979,6 +979,18 @@ async function startServer() {
 </html>`);
   });
 
+  // Safe same-origin media download proxy (forces Content-Disposition: attachment for external non-CORS media)
+  app.get(
+    '/api/media/download',
+    asyncHandler(async (req: Request, res: Response) => {
+      const mod = await import('./api/media/download.js');
+      await mod.default(
+        req as unknown as Parameters<typeof mod.default>[0],
+        res as unknown as Parameters<typeof mod.default>[1]
+      );
+    })
+  );
+
   // Unknown API route JSON fallback (prevents HTML SPA response for broken API calls)
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Point de terminaison API introuvable.' });

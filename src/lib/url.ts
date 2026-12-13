@@ -49,9 +49,64 @@ export function sanitizeMediaUrl(rawUrl?: string | null): string {
   return enforceHttpsUrl(trimmed);
 }
 
-/**
- * Builds a safe download href for https:// URLs. Returns empty string if the URL is unsafe.
- */
-export function buildMediaDownloadHref(rawUrl?: string | null, _suggestedName?: string): string {
-  return sanitizeMediaUrl(rawUrl);
+function normalizeDownloadFilename(suggestedName?: string): string {
+  const raw = (suggestedName || 'fj-cameroun-media')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/gi, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return raw || 'fj-cameroun-media';
 }
+
+export function isSupabaseStoragePublicUrl(rawUrl?: string | null): boolean {
+  const safe = sanitizeMediaUrl(rawUrl);
+  if (!safe || !safe.startsWith('https://')) return false;
+  try {
+    const parsed = new URL(safe);
+    return (
+      parsed.hostname.endsWith('.supabase.co') &&
+      parsed.pathname.includes('/storage/v1/object/public/')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Builds a safe download href for https:// URLs. For Supabase Storage public URLs,
+ * attaches ?download= so browsers force Content-Disposition: attachment instead of opening inline.
+ */
+export function buildMediaDownloadHref(rawUrl?: string | null, suggestedName?: string): string {
+  const safe = sanitizeMediaUrl(rawUrl);
+  if (!safe || safe.startsWith('blob:')) return safe;
+  if (isSupabaseStoragePublicUrl(safe)) {
+    try {
+      const parsed = new URL(safe);
+      const extMatch = /\.(mp4|webm|mov|webp|jpg|jpeg|png|gif|avif)(?:\?|$)/i.exec(parsed.pathname);
+      const base = normalizeDownloadFilename(suggestedName);
+      const ext = extMatch ? extMatch[1].toLowerCase().replace('jpeg', 'jpg') : '';
+      const filename = ext && !base.endsWith(`.${ext}`) ? `${base}.${ext}` : base;
+      parsed.searchParams.set('download', filename);
+      return parsed.toString();
+    } catch {
+      return safe;
+    }
+  }
+  return safe;
+}
+
+export function buildSameOriginMediaDownloadProxyHref(
+  rawUrl?: string | null,
+  suggestedName?: string
+): string {
+  const safe = sanitizeMediaUrl(rawUrl);
+  if (!safe || !safe.startsWith('https://')) return '';
+  const params = new URLSearchParams({
+    url: safe,
+    name: normalizeDownloadFilename(suggestedName),
+  });
+  return `/api/media/download?${params.toString()}`;
+}
+

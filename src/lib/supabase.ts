@@ -617,6 +617,23 @@ export async function uploadBlobToFjTechMedia(options: {
   const safeName = sanitizeStorageFileName(options.fileName || '', normalizedMime);
   const objectPath = `${options.folder}/${user.id}/${Date.now()}_${safeName}`;
 
+  const tryOfficialSdkUpload = async (): Promise<{ publicUrl: string; path: string } | null> => {
+    const { error: sdkError } = await supabase.storage
+      .from(FJ_MEDIA_BUCKET)
+      .upload(objectPath, options.blob, {
+        contentType: normalizedMime,
+        cacheControl: '31536000',
+        upsert: false,
+      });
+    if (sdkError) {
+      return null;
+    }
+    options.onProgress?.(100);
+    const { data: urlData } = supabase.storage.from(FJ_MEDIA_BUCKET).getPublicUrl(objectPath);
+    if (!urlData?.publicUrl) return null;
+    return { publicUrl: urlData.publicUrl, path: objectPath };
+  };
+
   const maxAttempts = 5;
   let lastError: unknown = null;
 
@@ -630,7 +647,7 @@ export async function uploadBlobToFjTechMedia(options: {
       await uploadViaXhrToSupabaseStorage(
         objectPath,
         options.blob,
-        options.mimeType,
+        normalizedMime,
         token,
         options.onProgress,
         options.signal
@@ -647,20 +664,14 @@ export async function uploadBlobToFjTechMedia(options: {
       }
       const status = (err as { status?: number })?.status;
       if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) {
-        // Fallback once via official Supabase Storage SDK in case FormData/XHR header differed
-        const { error: sdkError } = await supabase.storage
-          .from(FJ_MEDIA_BUCKET)
-          .upload(objectPath, options.blob, {
-            contentType: options.mimeType,
-            cacheControl: '31536000',
-            upsert: false,
-          });
-        if (!sdkError) {
-          options.onProgress?.(100);
-          const { data: urlData } = supabase.storage.from(FJ_MEDIA_BUCKET).getPublicUrl(objectPath);
-          return { publicUrl: urlData.publicUrl, path: objectPath };
-        }
-        throw new Error(sdkError.message || (err instanceof Error ? err.message : "Échec de l'envoi."));
+        const sdkResult = await tryOfficialSdkUpload();
+        if (sdkResult) return sdkResult;
+        throw new Error(err instanceof Error ? err.message : "Échec de l'envoi.");
+      }
+      // On mobile WebViews where XHR FormData fails without HTTP status, try official SDK upload before waiting
+      if (attempt >= 2 && (typeof navigator === 'undefined' || navigator.onLine)) {
+        const sdkResult = await tryOfficialSdkUpload().catch(() => null);
+        if (sdkResult) return sdkResult;
       }
       lastError = err;
       if (attempt < maxAttempts) {

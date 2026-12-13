@@ -37,6 +37,7 @@ import {
   compressImageFile,
   formatFileSize,
   inspectAndPrepareVideo,
+  isSupportedImageFile,
   isSupportedVideoFile,
   MAX_VIDEO_DURATION_SECONDS,
   startPreparedVideoPreupload,
@@ -178,7 +179,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
     setPreparingMedia(true);
 
     try {
-      if (file.type.startsWith('image/')) {
+      if (isSupportedImageFile(file)) {
         setMediaStatus('Optimisation de la photo...');
         const compressed = await compressImageFile(file, { maxDimension: 1080, quality: 0.78 });
         if (mediaSelectionTokenRef.current !== token) {
@@ -242,7 +243,10 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                 if (
                   msg.includes('trop volumineuse') ||
                   msg.includes('trop longue') ||
-                  msg.includes('dépasse la limite')
+                  msg.includes('dépasse la limite') ||
+                  msg.includes('compresser') ||
+                  msg.includes('pèse') ||
+                  msg.includes('autorisé')
                 ) {
                   setErrorMsg(msg);
                   setMediaStatus('');
@@ -549,7 +553,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                     </span>
                     <input
                       type="file"
-                      accept="image/*,video/*"
+                      accept="image/*,video/*,.jpg,.jpeg,.png,.webp,.heic,.heif,.mp4,.mov,.webm,.mkv,.3gp"
                       onChange={handleFileChange}
                       className="sr-only"
                     />
@@ -657,7 +661,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                             Changer
                             <input
                               type="file"
-                              accept="image/*,video/*"
+                              accept="image/*,video/*,.jpg,.jpeg,.png,.webp,.heic,.heif,.mp4,.mov,.webm,.mkv,.3gp"
                               onChange={handleFileChange}
                               className="sr-only"
                             />

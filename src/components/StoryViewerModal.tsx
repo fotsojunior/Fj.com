@@ -743,7 +743,8 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                       await fastDownloadMedia(
                         safeMediaUrl,
                         activeStory.title || activeStory.authorName,
-                        (pct) => setDownloadPct(pct)
+                        (pct) => setDownloadPct(pct),
+                        { mediaKind: isVideo ? 'video' : 'image' }
                       );
                       onNotify('Statut enregistré !');
                     } catch (err) {

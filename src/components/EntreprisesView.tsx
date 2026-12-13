@@ -25,12 +25,13 @@ import { createSupabaseCompany, createSupabaseQuote } from '../lib/supabaseDb';
 import { dispatchBackgroundPushNotification } from '../lib/pushNotifications';
 import {
   compressImageFile,
+  fastDownloadMedia,
   uploadCompressedMedia,
   type CompressedImageResult,
 } from '../lib/mediaCompression';
 import { buildProfileShareUrl } from '../lib/share';
 import { trackAnalyticsEvent } from '../lib/consentAnalytics';
-import { buildMediaDownloadHref, sanitizeMediaUrl } from '../lib/url';
+import { sanitizeMediaUrl } from '../lib/url';
 import {
   HoneypotField,
   checkFormAntiSpam,
@@ -587,16 +588,32 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
                           >
                             <Maximize2 className="w-3.5 h-3.5" />
                           </button>
-                          <a
-                            href={buildMediaDownloadHref(url, company.name)}
-                            download
-                            onClick={(e) => e.stopPropagation()}
-                            className="w-8 h-8 rounded-lg bg-black/65 hover:bg-black/85 text-white flex items-center justify-center"
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              try {
+                                await fastDownloadMedia(
+                                  url,
+                                  `${company.name}-photo-${idx + 1}`,
+                                  undefined,
+                                  { mediaKind: 'image' }
+                                );
+                                onNotify('Photo enregistrée dans vos téléchargements !');
+                              } catch (err) {
+                                onNotify(
+                                  err instanceof Error && err.message
+                                    ? err.message
+                                    : 'Impossible de télécharger cette photo.'
+                                );
+                              }
+                            }}
+                            className="w-8 h-8 rounded-lg bg-black/65 hover:bg-black/85 text-white flex items-center justify-center cursor-pointer"
                             title="Télécharger la photo"
                             aria-label="Télécharger la photo"
                           >
                             <Download className="w-3.5 h-3.5" />
-                          </a>
+                          </button>
                         </div>
                       </div>
                     ))}
@@ -927,7 +944,7 @@ export const EntreprisesView: React.FC<EntreprisesViewProps> = ({
                       Photos (3)
                       <input
                         type="file"
-                        accept="image/*"
+                        accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif"
                         multiple
                         onChange={handleSelectPhotos}
                         className="sr-only"
