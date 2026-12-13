@@ -616,44 +616,102 @@ export async function saveSupabaseTechnicianProfile(params: {
   existingRating?: number;
   existingReviewCount?: number;
 }): Promise<TechnicianProfile> {
+  const { data: sessionData } = await supabase.auth.getSession();
+  if (!sessionData.session) {
+    const { data: refreshed } = await supabase.auth.refreshSession().catch(() => ({
+      data: { session: null },
+    }));
+    if (!refreshed.session) {
+      throw new Error('Votre session Google a expiré. Reconnectez-vous avec Google puis réessayez.');
+    }
+  }
+
   const nowIso = new Date().toISOString();
-  const { data, error } = await supabase
+  const mutableFields = {
+    name: params.name,
+    avatar_url: params.avatarUrl,
+    whatsapp_phone: params.whatsappPhone,
+    specialty: params.specialty,
+    city: params.city,
+    neighborhood: params.neighborhood,
+    bio: params.bio,
+    hourly_rate_fcfa: params.hourlyRateFcfa,
+    experience_years: params.experienceYears,
+    available: params.available,
+    media_type: params.mediaType,
+    media_urls: params.mediaUrls,
+    thumbnail_url: '',
+    updated_at: nowIso,
+  };
+
+  // Detect existing technician row so updates use SQL UPDATE (never INSERT ... ON CONFLICT),
+  // preventing PostgreSQL technicians_insert_own RLS (verified = false and review_count = 0)
+  // from blocking verified technicians or technicians with reviews.
+  const { data: existingById } = await supabase
     .from('technicians')
-    .upsert(
-      {
+    .select('id')
+    .eq('id', params.uid)
+    .maybeSingle();
+
+  let existingId = existingById?.id ? String(existingById.id) : '';
+  if (!existingId) {
+    const { data: existingByUid } = await supabase
+      .from('technicians')
+      .select('id')
+      .eq('uid', params.uid)
+      .maybeSingle();
+    existingId = existingByUid?.id ? String(existingByUid.id) : '';
+  }
+
+  let savedData: Record<string, unknown> | null = null;
+  let saveError: unknown = null;
+
+  if (existingId) {
+    const res = await supabase
+      .from('technicians')
+      .update(mutableFields)
+      .eq('id', existingId)
+      .select('*')
+      .single();
+    savedData = res.data as Record<string, unknown> | null;
+    saveError = res.error;
+  } else {
+    const insertRes = await supabase
+      .from('technicians')
+      .insert({
         id: params.uid,
         uid: params.uid,
-        name: params.name,
-        avatar_url: params.avatarUrl,
-        whatsapp_phone: params.whatsappPhone,
-        specialty: params.specialty,
-        city: params.city,
-        neighborhood: params.neighborhood,
-        bio: params.bio,
-        hourly_rate_fcfa: params.hourlyRateFcfa,
-        experience_years: params.experienceYears,
-        rating: params.existingRating ?? 5,
-        review_count: params.existingReviewCount ?? 0,
-        available: params.available,
-        verified: params.existingVerified ?? false,
-        media_type: params.mediaType,
-        media_urls: params.mediaUrls,
-        thumbnail_url: '',
-        updated_at: nowIso,
-      },
-      { onConflict: 'id' }
-    )
-    .select('*')
-    .single();
+        ...mutableFields,
+        rating: 5,
+        review_count: 0,
+        verified: false,
+      })
+      .select('*')
+      .single();
 
-  if (error) {
+    if (insertRes.error && (insertRes.error as { code?: string }).code === '23505') {
+      const updateRes = await supabase
+        .from('technicians')
+        .update(mutableFields)
+        .eq('id', params.uid)
+        .select('*')
+        .single();
+      savedData = updateRes.data as Record<string, unknown> | null;
+      saveError = updateRes.error;
+    } else {
+      savedData = insertRes.data as Record<string, unknown> | null;
+      saveError = insertRes.error;
+    }
+  }
+
+  if (saveError || !savedData) {
     throw new Error(
-      formatSupabaseError(error, 'Impossible d’enregistrer votre fiche technicien.')
+      formatSupabaseError(saveError, 'Impossible d’enregistrer votre fiche technicien.')
     );
   }
 
   emitSupabaseSync('technicians');
-  return mapTechnicianRow(data as Record<string, unknown>);
+  return mapTechnicianRow(savedData);
 }
 
 export async function toggleSupabaseTechnicianVerified(
