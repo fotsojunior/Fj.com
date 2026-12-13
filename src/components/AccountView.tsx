@@ -477,8 +477,16 @@ export const AccountView: React.FC<AccountViewProps> = ({
     }
   };
 
+  const VERIFIED_TECH_LOCKED_MESSAGE =
+    "Autorisation refusée : votre fiche technicien est déjà vérifiée. Pour garantir la fiabilité et la sécurité des clients, les informations d'un profil vérifié sont verrouillées. Contactez le support FJ-Tech pour toute modification.";
+
   const handleSaveTechnician = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (myTechnicianProfile?.verified) {
+      setTechFormError(VERIFIED_TECH_LOCKED_MESSAGE);
+      onNotify(VERIFIED_TECH_LOCKED_MESSAGE);
+      return;
+    }
     const spamErr = checkFormAntiSpam('save-technician', techHoneypot, 4000);
     if (spamErr) {
       setTechFormError(spamErr);
@@ -1818,8 +1826,16 @@ export const AccountView: React.FC<AccountViewProps> = ({
                 </span>
               )}
             </div>
+            {myTechnicianProfile?.verified && !techFormError && (
+              <p
+                role="status"
+                className="text-xs text-amber-800 bg-amber-50 border border-amber-200 dark:text-amber-200 dark:bg-amber-500/15 dark:border-amber-400/30 rounded-xl px-3 py-2.5 leading-relaxed"
+              >
+                {VERIFIED_TECH_LOCKED_MESSAGE}
+              </p>
+            )}
             {techFormError && (
-              <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 dark:text-red-300 dark:bg-red-500/15 dark:border-red-400/30 rounded-xl px-3 py-2">
+              <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 dark:text-red-300 dark:bg-red-500/15 dark:border-red-400/30 rounded-xl px-3 py-2.5 leading-relaxed">
                 {techFormError}
               </p>
             )}

@@ -645,22 +645,30 @@ export async function saveSupabaseTechnicianProfile(params: {
   };
 
   // Detect existing technician row so updates use SQL UPDATE (never INSERT ... ON CONFLICT),
-  // preventing PostgreSQL technicians_insert_own RLS (verified = false and review_count = 0)
-  // from blocking verified technicians or technicians with reviews.
+  // preventing PostgreSQL technicians_insert_own RLS (review_count = 0) from blocking unverified
+  // technicians with reviews, while clearly explaining the lock when already verified.
   const { data: existingById } = await supabase
     .from('technicians')
-    .select('id')
+    .select('id, verified')
     .eq('id', params.uid)
     .maybeSingle();
 
   let existingId = existingById?.id ? String(existingById.id) : '';
+  let existingVerified = Boolean(existingById?.verified);
   if (!existingId) {
     const { data: existingByUid } = await supabase
       .from('technicians')
-      .select('id')
+      .select('id, verified')
       .eq('uid', params.uid)
       .maybeSingle();
     existingId = existingByUid?.id ? String(existingByUid.id) : '';
+    existingVerified = Boolean(existingByUid?.verified);
+  }
+
+  if (existingId && (existingVerified || params.existingVerified)) {
+    throw new Error(
+      "Autorisation refusée : votre fiche technicien est déjà vérifiée. Pour garantir la fiabilité et la sécurité des clients, les informations d'un profil vérifié sont verrouillées. Contactez le support FJ-Tech pour toute modification."
+    );
   }
 
   let savedData: Record<string, unknown> | null = null;
