@@ -9,7 +9,6 @@ import {
   HardHat,
   Heart,
   ImagePlus,
-  LogIn,
   LogOut,
   MapPin,
   MessageSquare,
@@ -24,6 +23,8 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { AuthProviderButtons } from './AuthChoiceModal';
+import type { OAuthProviderId } from '../lib/supabase';
 import {
   CAMEROON_CITIES,
   SERVICE_CATEGORIES,
@@ -100,6 +101,7 @@ interface AccountViewProps {
   onOpenCreateStory: () => void;
   onOpenChat: (target: ChatTarget) => void;
   onSignIn: () => Promise<void>;
+  onSignInWithProvider?: (provider: OAuthProviderId) => Promise<void>;
   onSignOut: () => Promise<void>;
   onNotify: (msg: string) => void;
   onTechnicianPublished?: (techName: string) => void;
@@ -201,6 +203,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
   onOpenCreateStory,
   onOpenChat,
   onSignIn,
+  onSignInWithProvider,
   onSignOut,
   onNotify,
   onTechnicianPublished,
@@ -348,17 +351,14 @@ export const AccountView: React.FC<AccountViewProps> = ({
         <div className="space-y-2">
           <h2 className="text-xl font-bold text-slate-900 dark:text-white">Votre Espace FJ Cameroun</h2>
           <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            Connectez-vous avec Google pour gérer vos demandes d&apos;intervention, vos techniciens favoris, importer votre photo de profil et publier vos réalisations technicien.
+            Connectez-vous avec Google ou Apple (iCloud) pour gérer vos demandes d&apos;intervention, vos techniciens favoris, importer votre photo de profil et publier vos réalisations technicien.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onSignIn}
-          className="w-full min-h-[48px] rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
-        >
-          <LogIn className="w-4 h-4" />
-          Se connecter avec Google
-        </button>
+        <AuthProviderButtons
+          onSelectProvider={(provider) =>
+            onSignInWithProvider ? onSignInWithProvider(provider) : onSignIn()
+          }
+        />
       </div>
     );
   }

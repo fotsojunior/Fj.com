@@ -89,17 +89,39 @@ export interface SupabaseStatutRow {
   profiles?: SupabaseProfileRow | SupabaseProfileRow[] | null;
 }
 
+function extractOAuthDisplayName(user: SupabaseUser): string {
+  const meta = (user.user_metadata || {}) as Record<string, unknown>;
+  const fullName =
+    (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+    (typeof meta.name === 'string' && meta.name.trim()) ||
+    '';
+  if (fullName) return fullName;
+
+  const givenName =
+    (typeof meta.given_name === 'string' && meta.given_name.trim()) ||
+    (typeof meta.first_name === 'string' && meta.first_name.trim()) ||
+    '';
+  const familyName =
+    (typeof meta.family_name === 'string' && meta.family_name.trim()) ||
+    (typeof meta.last_name === 'string' && meta.last_name.trim()) ||
+    '';
+  const combined = [givenName, familyName].filter(Boolean).join(' ').trim();
+  if (combined) return combined;
+
+  const emailLocal = user.email?.split('@')[0] || '';
+  if (emailLocal && !user.email?.endsWith('@privaterelay.appleid.com')) {
+    return emailLocal;
+  }
+  return 'Membre FJ';
+}
+
 export function mapSupabaseUser(
   user: SupabaseUser | null,
   session?: Session | null
 ): AppUser | null {
   if (!user) return null;
   const meta = (user.user_metadata || {}) as Record<string, unknown>;
-  const fullName =
-    (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
-    (typeof meta.name === 'string' && meta.name.trim()) ||
-    user.email?.split('@')[0] ||
-    'Membre FJ';
+  const fullName = extractOAuthDisplayName(user);
   const avatarUrl =
     (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
     (typeof meta.picture === 'string' && meta.picture.trim()) ||
@@ -115,6 +137,7 @@ export function mapSupabaseUser(
       user.email &&
         (user.email_confirmed_at ||
           user.app_metadata?.provider === 'google' ||
+          user.app_metadata?.provider === 'apple' ||
           meta.email_verified !== false)
     ),
     user_metadata: meta,
@@ -132,6 +155,37 @@ export function mapSupabaseUser(
   };
 }
 
+export type OAuthProviderId = 'google' | 'apple';
+
+export function formatOAuthErrorMessage(
+  provider: OAuthProviderId,
+  error: unknown
+): string {
+  const raw =
+    (error as { message?: string } | null)?.message ||
+    (typeof error === 'string' ? error : '') ||
+    '';
+  const lower = raw.toLowerCase();
+  const label = provider === 'apple' ? 'Apple (iCloud)' : 'Google';
+
+  if (
+    provider === 'apple' &&
+    (lower.includes('unsupported provider') ||
+      lower.includes('provider is not enabled') ||
+      lower.includes('not enabled'))
+  ) {
+    return "La connexion Apple (iCloud) n'est pas encore activée dans Supabase Auth (Authentication → Providers → Apple).";
+  }
+  if (lower.includes('popup') || lower.includes('blocked')) {
+    return `Fenêtre bloquée : autorisez les popups ou ouvrez l'application dans un nouvel onglet pour vous connecter avec ${label}.`;
+  }
+  if (lower.includes('cancel') || lower.includes('annul')) {
+    return `Connexion ${label} annulée.`;
+  }
+  if (raw.trim()) return raw;
+  return `Impossible de démarrer la connexion ${label}.`;
+}
+
 function isEmbeddedInIframe(): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -146,38 +200,42 @@ function isTrustedOAuthOrigin(origin: string): boolean {
   return origin === window.location.origin;
 }
 
-export async function signInWithGoogle(): Promise<AppUser | null> {
+async function signInWithOAuthProvider(
+  provider: OAuthProviderId
+): Promise<AppUser | null> {
+  const providerLabel = provider === 'apple' ? 'Apple (iCloud)' : 'Google';
+
   if (!isEmbeddedInIframe()) {
     const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
+      provider,
       options: {
         redirectTo: window.location.origin,
       },
     });
     if (error) {
-      throw error;
+      throw new Error(formatOAuthErrorMessage(provider, error));
     }
     const { data } = await supabase.auth.getSession();
     return mapSupabaseUser(data.session?.user ?? null, data.session);
   }
 
-  // Inside an iframe (e.g. AI Studio Preview), accounts.google.com refuses X-Frame-Options.
+  // Inside an iframe (e.g. AI Studio Preview), OAuth providers refuse X-Frame-Options.
   // Open the popup synchronously before async calls so mobile/desktop browsers do not block it.
   const popup = window.open(
     'about:blank',
-    'fj_google_oauth',
+    provider === 'apple' ? 'fj_apple_oauth' : 'fj_google_oauth',
     'width=520,height=680,menubar=no,toolbar=no,status=no'
   );
   if (!popup) {
     throw new Error(
-      "Fenêtre bloquée : autorisez les popups ou ouvrez l'application dans un nouvel onglet pour vous connecter avec Google."
+      `Fenêtre bloquée : autorisez les popups ou ouvrez l'application dans un nouvel onglet pour vous connecter avec ${providerLabel}.`
     );
   }
 
   try {
     const doc = popup.document;
     const p = doc.createElement('p');
-    p.textContent = 'Redirection vers Google en cours...';
+    p.textContent = `Redirection vers ${providerLabel} en cours...`;
     p.style.fontFamily = 'system-ui, sans-serif';
     p.style.textAlign = 'center';
     p.style.marginTop = '40vh';
@@ -188,7 +246,7 @@ export async function signInWithGoogle(): Promise<AppUser | null> {
   }
 
   const { data, error } = await supabase.auth.signInWithOAuth({
-    provider: 'google',
+    provider,
     options: {
       redirectTo: `${window.location.origin}/auth/callback`,
       skipBrowserRedirect: true,
@@ -201,7 +259,12 @@ export async function signInWithGoogle(): Promise<AppUser | null> {
     } catch {
       // ignore close error
     }
-    throw error || new Error('Impossible de démarrer la connexion Google.');
+    throw new Error(
+      formatOAuthErrorMessage(
+        provider,
+        error || `Impossible de démarrer la connexion ${providerLabel}.`
+      )
+    );
   }
 
   let safeOAuthUrl = '';
@@ -265,7 +328,7 @@ export async function signInWithGoogle(): Promise<AppUser | null> {
           searchParams.get('error_description') ||
           searchParams.get('error');
         if (oauthError) {
-          reject(new Error(oauthError));
+          reject(new Error(formatOAuthErrorMessage(provider, oauthError)));
           return;
         }
 
@@ -322,7 +385,7 @@ export async function signInWithGoogle(): Promise<AppUser | null> {
           if (current.session?.user) {
             resolve(mapSupabaseUser(current.session.user, current.session));
           } else {
-            reject(new Error('Connexion Google annulée.'));
+            reject(new Error(`Connexion ${providerLabel} annulée.`));
           }
         }, 500);
       }
@@ -337,9 +400,17 @@ export async function signInWithGoogle(): Promise<AppUser | null> {
       } catch {
         // ignore close error
       }
-      reject(new Error('Délai de connexion Google dépassé.'));
+      reject(new Error(`Délai de connexion ${providerLabel} dépassé.`));
     }, 180_000);
   });
+}
+
+export async function signInWithGoogle(): Promise<AppUser | null> {
+  return signInWithOAuthProvider('google');
+}
+
+export async function signInWithApple(): Promise<AppUser | null> {
+  return signInWithOAuthProvider('apple');
 }
 
 export async function signOutUser(): Promise<void> {
@@ -348,11 +419,7 @@ export async function signOutUser(): Promise<void> {
 
 export async function upsertUserProfile(user: SupabaseUser): Promise<void> {
   const meta = (user.user_metadata || {}) as Record<string, unknown>;
-  const oauthName =
-    (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
-    (typeof meta.name === 'string' && meta.name.trim()) ||
-    user.email?.split('@')[0] ||
-    'Membre FJ';
+  const oauthName = extractOAuthDisplayName(user);
   const oauthAvatar =
     (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
     (typeof meta.picture === 'string' && meta.picture.trim()) ||

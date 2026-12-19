@@ -36,6 +36,7 @@ import {
   X,
 } from 'lucide-react';
 import { AdBanner } from './components/AdBanner';
+import { AuthChoiceModal, AuthProviderButtons } from './components/AuthChoiceModal';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { FjChatModal } from './components/FjChatModal';
 import { FloatingHelpWidget } from './components/FloatingHelpWidget';
@@ -51,7 +52,13 @@ import {
 import { PhotoLightboxModal, type LightboxPhoto } from './components/PhotoLightboxModal';
 import { PostPublishModal } from './components/PostPublishModal';
 import { ProfileDetailModal } from './components/ProfileDetailModal';
+import {
+  GuidedTutorial,
+  hasCompletedGuidedTutorial,
+  type GuidedTutorialStepId,
+} from './components/GuidedTutorial';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { PWAInstallEntryModal } from './components/PWAInstallEntryModal';
 import { CategoryIcon, StoryAvatarVisual } from './components/StoryAvatarVisual';
 import { StoryViewerModal, type StoryGroup } from './components/StoryViewerModal';
 import {
@@ -75,12 +82,15 @@ import {
   fetchActiveSupabaseStatuts,
   fetchSupabasePostById,
   fetchSupabasePosts,
+  formatOAuthErrorMessage,
   mapSupabaseUser,
+  signInWithApple,
   signInWithGoogle,
   signOutUser,
   supabase,
   upsertUserProfile,
   type AppUser as User,
+  type OAuthProviderId,
 } from './lib/supabase';
 import {
   SUPABASE_SYNC_EVENT,
@@ -328,6 +338,20 @@ export default function App() {
     return 'requests';
   });
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [installModalVisible, setInstallModalVisible] = useState(true);
+  const [guidedTutorialOpen, setGuidedTutorialOpen] = useState(false);
+
+  useEffect(() => {
+    if (installModalVisible || hasCompletedGuidedTutorial()) return;
+    if (routeView.kind !== 'tab') return;
+    const timer = window.setTimeout(() => {
+      if (!hasCompletedGuidedTutorial()) {
+        setGuidedTutorialOpen(true);
+      }
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [installModalVisible, routeView.kind]);
 
   const setActiveTab = useCallback((tab: TabId) => {
     setRouteView({ kind: 'tab', tab });
@@ -3152,38 +3176,22 @@ export default function App() {
     userAccount?.city,
   ]);
 
-  const handleAuth = async () => {
+  const handleAuthWithProvider = useCallback(async (provider: OAuthProviderId) => {
     try {
-      const inIframe = (() => {
-        try {
-          return window.self !== window.top;
-        } catch {
-          return true;
-        }
-      })();
-
-      if (inIframe) {
-        const user = await signInWithGoogle();
-        if (user) {
-          showToast(`Bienvenue, ${user.displayName || 'membre FJ Cameroun'} !`);
-        }
-        return;
-      }
-
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: { redirectTo: window.location.origin },
-      });
-      if (error) {
-        throw error;
+      const user =
+        provider === 'apple' ? await signInWithApple() : await signInWithGoogle();
+      if (user) {
+        showToast(`Bienvenue, ${user.displayName || 'membre FJ Cameroun'} !`);
       }
     } catch (error) {
-      console.error('Google Sign-In error:', error);
-      const message =
-        (error as { message?: string } | null)?.message || String(error);
-      showToast(message);
+      console.error(`${provider} Sign-In error:`, error);
+      showToast(formatOAuthErrorMessage(provider, error));
     }
-  };
+  }, []);
+
+  const handleAuth = useCallback(async () => {
+    setAuthModalOpen(true);
+  }, []);
 
   const handleSignOut = async () => {
     await signOutUser();
@@ -3771,6 +3779,7 @@ export default function App() {
                   <button
                     key={item.id}
                     type="button"
+                    data-tour={`nav-${item.id}`}
                     onClick={handlePlusFeedNavClick}
                     aria-label="Fil d'actualité et publication"
                     title="Fil d'actualité & Publier"
@@ -3788,6 +3797,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
+                  data-tour={`nav-${item.id}`}
                   onClick={() => setActiveTab(item.id)}
                   className={`relative text-xs lg:text-sm font-medium whitespace-nowrap shrink-0 pb-1.5 transition-colors cursor-pointer ${
                     isActive
@@ -3823,6 +3833,7 @@ export default function App() {
 
             <button
               type="button"
+              data-tour="nav-notifications"
               onClick={() => {
                 setNotificationsOpen((open) => !open);
               }}
@@ -4977,6 +4988,7 @@ export default function App() {
                 onOpenCreateStory={() => setCreateStoryOpen(true)}
                 onOpenChat={(target) => setChatTarget(target)}
                 onSignIn={handleAuth}
+                onSignInWithProvider={handleAuthWithProvider}
                 onSignOut={handleSignOut}
                 onNotify={showToast}
                 onTechnicianPublished={(techName) =>
@@ -5086,6 +5098,7 @@ export default function App() {
                 <div key={item.id} className="flex items-center justify-center h-full">
                   <button
                     type="button"
+                    data-tour={`nav-${item.id}`}
                     onClick={handlePlusFeedNavClick}
                     aria-label="Ouvrir le fil d'actualité et publier"
                     title="Fil d'actualité & Publier"
@@ -5104,6 +5117,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                data-tour={`nav-${item.id}`}
                 onClick={() => setActiveTab(item.id)}
                 className="flex flex-col items-center justify-center gap-1 h-full cursor-pointer"
               >
@@ -5215,6 +5229,19 @@ export default function App() {
                   <span className="text-[11px] font-bold text-blue-600 dark:text-blue-300">
                     {theme === 'dark' ? 'Clair' : 'Sombre'}
                   </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    setActiveTab('accueil');
+                    window.setTimeout(() => setGuidedTutorialOpen(true), 180);
+                  }}
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 dark:bg-[#152B56] dark:hover:bg-[#1D3970] dark:text-white text-xs font-semibold flex items-center gap-2 cursor-pointer"
+                >
+                  <Navigation className="w-4 h-4 text-blue-600 dark:text-blue-300" />
+                  <span>Revoir le tutoriel guidé</span>
                 </button>
 
                 {isAdminAccount && (
@@ -5352,17 +5379,12 @@ export default function App() {
                   Se déconnecter ({currentUser.email})
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={async () => {
+                <AuthProviderButtons
+                  onSelectProvider={async (provider) => {
                     setDrawerOpen(false);
-                    await handleAuth();
+                    await handleAuthWithProvider(provider);
                   }}
-                  className="w-full min-h-[46px] rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <LogIn className="w-4 h-4" />
-                  Connexion avec Google
-                </button>
+                />
               )}
             </div>
           </div>
@@ -5678,6 +5700,30 @@ export default function App() {
       )}
       {/* Cookie Consent Banner */}
       <CookieConsentBanner onOpenPrivacy={() => openLegalPage('privacy')} />
+      {/* Google & Apple (iCloud) Sign-In Choice Modal */}
+      <AuthChoiceModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onSelectProvider={handleAuthWithProvider}
+      />
+      {/* Entry PWA Install Prompt Modal */}
+      <PWAInstallEntryModal onVisibilityChange={setInstallModalVisible} />
+      {/* First-Time Guided Spotlight Tutorial */}
+      <GuidedTutorial
+        open={guidedTutorialOpen}
+        onClose={() => setGuidedTutorialOpen(false)}
+        onStepAction={(stepId: GuidedTutorialStepId) => {
+          if (stepId === 'notifications') {
+            setNotificationsOpen(true);
+            return;
+          }
+          if (stepId === 'videos') {
+            setActiveTab('videos');
+            return;
+          }
+          setActiveTab(stepId);
+        }}
+      />
     </div>
     </MotionConfig>
   );
