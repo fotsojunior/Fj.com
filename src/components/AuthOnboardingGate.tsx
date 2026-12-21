@@ -1,18 +1,25 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Building2,
   Check,
   HardHat,
+  ImagePlus,
   LogOut,
   Store,
   User as UserIcon,
+  X,
 } from 'lucide-react';
 import {
   CAMEROON_CITIES,
   SERVICE_CATEGORIES,
   VALIDATION_LIMITS,
 } from '../data/cameroonData';
+import {
+  compressImageFile,
+  uploadCompressedMedia,
+  type CompressedImageResult,
+} from '../lib/mediaCompression';
 import type { OnboardingRole } from '../lib/onboardingRole';
 import type { AppUser as User, OAuthProviderId } from '../lib/supabase';
 import {
@@ -117,6 +124,100 @@ export const RoleSelectorGrid: React.FC<RoleSelectorGridProps> = ({
   </div>
 );
 
+interface RealizationPhotosPickerProps {
+  photos: CompressedImageResult[];
+  disabled?: boolean;
+  onAddFiles: (files: File[]) => void;
+  onRemoveAt: (index: number) => void;
+  uploadPct: number | null;
+}
+
+const MAX_REALIZATION_PHOTOS = 3;
+
+const RealizationPhotosPicker: React.FC<RealizationPhotosPickerProps> = ({
+  photos,
+  disabled = false,
+  onAddFiles,
+  onRemoveAt,
+  uploadPct,
+}) => {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const remaining = Math.max(0, MAX_REALIZATION_PHOTOS - photos.length);
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+          Photos de réalisations (optionnel · max 3)
+        </label>
+        <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+          {photos.length}/{MAX_REALIZATION_PHOTOS}
+        </span>
+      </div>
+
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        disabled={disabled || remaining === 0}
+        onChange={(e) => {
+          const files = Array.from(e.target.files || []);
+          e.target.value = '';
+          if (files.length > 0) {
+            onAddFiles(files);
+          }
+        }}
+        className="hidden"
+      />
+
+      <div className="grid grid-cols-3 gap-2.5">
+        {photos.map((photo, idx) => (
+          <div
+            key={photo.previewUrl}
+            className="relative aspect-square rounded-xl overflow-hidden border border-slate-200 dark:border-white/15 bg-slate-100 dark:bg-[#152B56]"
+          >
+            <img
+              src={photo.previewUrl}
+              alt={`Réalisation ${idx + 1}`}
+              className="w-full h-full object-cover"
+            />
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onRemoveAt(idx)}
+              aria-label={`Supprimer la photo ${idx + 1}`}
+              className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-slate-900/75 hover:bg-slate-900 text-white flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ))}
+
+        {remaining > 0 && (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => inputRef.current?.click()}
+            className="aspect-square rounded-xl border border-dashed border-slate-300 dark:border-white/25 bg-slate-50 hover:bg-blue-50/70 hover:border-blue-400 dark:bg-[#152B56] dark:hover:bg-[#1A3569] text-slate-600 dark:text-slate-300 flex flex-col items-center justify-center gap-1 p-2 cursor-pointer transition-colors disabled:opacity-60"
+          >
+            <ImagePlus className="w-5 h-5 text-[#2563EB] dark:text-[#60A5FA]" />
+            <span className="text-[11px] font-medium leading-tight text-center">
+              Ajouter
+            </span>
+          </button>
+        )}
+      </div>
+
+      {uploadPct !== null && (
+        <p className="text-[11px] font-medium text-blue-600 dark:text-[#60A5FA] tabular-nums">
+          Envoi des photos... {Math.round(uploadPct)}%
+        </p>
+      )}
+    </div>
+  );
+};
+
 interface AuthOnboardingGateProps {
   mode: 'auth' | 'role' | 'technician' | 'company';
   currentUser: User | null;
@@ -184,6 +285,80 @@ export const AuthOnboardingGate: React.FC<AuthOnboardingGateProps> = ({
   const [compBudget, setCompBudget] = useState('50000');
   const [compCertifications, setCompCertifications] = useState('');
   const [compDescription, setCompDescription] = useState('');
+
+  // Optional realization photos (max 3) for technician & company profiles
+  const [techPhotos, setTechPhotos] = useState<CompressedImageResult[]>([]);
+  const [compPhotos, setCompPhotos] = useState<CompressedImageResult[]>([]);
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const techPhotosRef = useRef<CompressedImageResult[]>([]);
+  const compPhotosRef = useRef<CompressedImageResult[]>([]);
+  techPhotosRef.current = techPhotos;
+  compPhotosRef.current = compPhotos;
+
+  useEffect(() => {
+    return () => {
+      for (const p of techPhotosRef.current) URL.revokeObjectURL(p.previewUrl);
+      for (const p of compPhotosRef.current) URL.revokeObjectURL(p.previewUrl);
+    };
+  }, []);
+
+  const handleAddPhotos = async (
+    files: File[],
+    current: CompressedImageResult[],
+    setter: React.Dispatch<React.SetStateAction<CompressedImageResult[]>>
+  ) => {
+    const slots = Math.max(0, MAX_REALIZATION_PHOTOS - current.length);
+    if (slots === 0) {
+      setErrorMsg('Maximum 3 photos de réalisations autorisées.');
+      return;
+    }
+    setErrorMsg('');
+    try {
+      const added: CompressedImageResult[] = [];
+      for (const file of files.slice(0, slots)) {
+        const compressed = await compressImageFile(file, {
+          maxDimension: 1080,
+          quality: 0.78,
+        });
+        added.push(compressed);
+      }
+      setter((prev) => [...prev, ...added].slice(0, MAX_REALIZATION_PHOTOS));
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Impossible de préparer vos photos.'
+      );
+    }
+  };
+
+  const handleRemovePhoto = (
+    index: number,
+    setter: React.Dispatch<React.SetStateAction<CompressedImageResult[]>>
+  ) => {
+    setter((prev) => {
+      const target = prev[index];
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((_, i) => i !== index);
+    });
+  };
+
+  const uploadPhotosBatch = async (
+    photos: CompressedImageResult[]
+  ): Promise<string[]> => {
+    if (photos.length === 0) return [];
+    const uploaded: string[] = [];
+    for (let i = 0; i < photos.length; i += 1) {
+      const photo = photos[i];
+      const url = await uploadCompressedMedia(photo.blob, photo.mimeType, (pct) => {
+        const overall = ((i + pct / 100) / photos.length) * 100;
+        setUploadPct(overall);
+      });
+      uploaded.push(url);
+    }
+    setUploadPct(null);
+    return uploaded;
+  };
 
   const handleAuthSubmit = async (provider: OAuthProviderId) => {
     setErrorMsg('');
@@ -282,6 +457,8 @@ export const AuthOnboardingGate: React.FC<AuthOnboardingGateProps> = ({
         avatarUrl,
       });
 
+      const uploadedUrls = await uploadPhotosBatch(techPhotos);
+
       const savedTech = await saveSupabaseTechnicianProfile({
         uid: currentUser.uid,
         name: cleanName,
@@ -294,8 +471,8 @@ export const AuthOnboardingGate: React.FC<AuthOnboardingGateProps> = ({
         hourlyRateFcfa: parsedRate,
         experienceYears: parsedYears,
         available: true,
-        mediaType: 'none',
-        mediaUrls: [],
+        mediaType: uploadedUrls.length > 0 ? 'photos' : 'none',
+        mediaUrls: uploadedUrls,
       });
 
       onTechnicianCompleted(savedAccount, savedTech);
@@ -306,6 +483,7 @@ export const AuthOnboardingGate: React.FC<AuthOnboardingGateProps> = ({
           : 'Impossible d’enregistrer votre fiche technicien.'
       );
     } finally {
+      setUploadPct(null);
       setSubmitting(false);
     }
   };
@@ -379,6 +557,8 @@ export const AuthOnboardingGate: React.FC<AuthOnboardingGateProps> = ({
         avatarUrl,
       });
 
+      const uploadedUrls = await uploadPhotosBatch(compPhotos);
+
       const savedCompany = await createSupabaseCompany({
         ownerUid: currentUser.uid,
         ownerName,
@@ -392,8 +572,8 @@ export const AuthOnboardingGate: React.FC<AuthOnboardingGateProps> = ({
         certifications: compCertifications.trim().slice(0, 200),
         description: compDescription.trim().slice(0, 1000),
         startingBudgetFcfa: parsedBudget,
-        mediaType: 'none',
-        mediaUrls: [],
+        mediaType: uploadedUrls.length > 0 ? 'photos' : 'none',
+        mediaUrls: uploadedUrls,
       });
 
       onCompanyCompleted(savedAccount, savedCompany);
@@ -404,6 +584,7 @@ export const AuthOnboardingGate: React.FC<AuthOnboardingGateProps> = ({
           : "Impossible d'enregistrer votre entreprise."
       );
     } finally {
+      setUploadPct(null);
       setSubmitting(false);
     }
   };
@@ -699,6 +880,14 @@ export const AuthOnboardingGate: React.FC<AuthOnboardingGateProps> = ({
               />
             </div>
 
+            <RealizationPhotosPicker
+              photos={techPhotos}
+              disabled={submitting}
+              uploadPct={uploadPct}
+              onAddFiles={(files) => void handleAddPhotos(files, techPhotos, setTechPhotos)}
+              onRemoveAt={(idx) => handleRemovePhoto(idx, setTechPhotos)}
+            />
+
             {errorMsg && (
               <p
                 role="alert"
@@ -890,6 +1079,14 @@ export const AuthOnboardingGate: React.FC<AuthOnboardingGateProps> = ({
                 className="w-full bg-slate-50 border border-slate-300 text-slate-900 placeholder:text-slate-400 dark:bg-[#152B56] dark:border-white/15 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-blue-500 resize-none"
               />
             </div>
+
+            <RealizationPhotosPicker
+              photos={compPhotos}
+              disabled={submitting}
+              uploadPct={uploadPct}
+              onAddFiles={(files) => void handleAddPhotos(files, compPhotos, setCompPhotos)}
+              onRemoveAt={(idx) => handleRemovePhoto(idx, setCompPhotos)}
+            />
 
             {errorMsg && (
               <p
