@@ -2210,7 +2210,10 @@ export const VideosView: React.FC<VideosViewProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-4 gap-1 pt-2.5 border-t border-slate-100 dark:border-white/10">
+            <div
+              data-tour="publish-media"
+              className="grid grid-cols-4 gap-1 pt-2.5 border-t border-slate-100 dark:border-white/10"
+            >
               <button
                 type="button"
                 onClick={handleOpenPublishText}
@@ -2330,6 +2333,7 @@ export const VideosView: React.FC<VideosViewProps> = ({
               {/* Create Story Card */}
               <button
                 type="button"
+                data-tour="publish-story"
                 onClick={handleOpenCreateStoryAction}
                 className="w-[106px] h-[182px] rounded-2xl overflow-hidden shrink-0 border border-slate-200 dark:border-white/15 bg-white dark:bg-[#152B56] flex flex-col cursor-pointer group shadow-xs"
               >

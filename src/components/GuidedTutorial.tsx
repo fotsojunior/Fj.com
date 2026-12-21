@@ -1,65 +1,93 @@
-import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 
 export type GuidedTutorialStepId =
   | 'accueil'
-  | 'boutique'
-  | 'videos'
-  | 'entreprises'
-  | 'compte'
+  | 'publish-media'
+  | 'publish-story'
+  | 'publish-shop'
+  | 'publish-company'
+  | 'publish-technician'
   | 'notifications';
 
 interface TutorialStepDef {
   id: GuidedTutorialStepId;
   selector: string;
+  title: string;
   message: string;
+  signedOutMessage?: string;
   padding?: number;
   borderRadius?: number;
+  autoScroll?: boolean;
 }
 
-const TUTORIAL_STORAGE_KEY = 'fj_guided_tutorial_done_v1';
+const TUTORIAL_STORAGE_KEY = 'fj_guided_tutorial_done_v2';
 
 const TUTORIAL_STEPS: TutorialStepDef[] = [
   {
     id: 'accueil',
     selector: '[data-tour="nav-accueil"]',
+    title: 'Trouver un technicien',
     message: 'Pour trouver un technicien vérifié près de chez vous, touchez « Accueil ».',
     padding: 6,
     borderRadius: 16,
   },
   {
-    id: 'boutique',
-    selector: '[data-tour="nav-boutique"]',
-    message: 'Pour commander du matériel et des pièces en FCFA, touchez « Boutique ».',
+    id: 'publish-media',
+    selector: '[data-tour="publish-media"]',
+    title: 'Publier vidéos ou photos',
+    message:
+      'Pour publier une vidéo (jusqu’à 30 s) ou des photos (max 5), touchez « Vidéo » ou « Photos » ici.',
     padding: 6,
     borderRadius: 16,
+    autoScroll: true,
   },
   {
-    id: 'videos',
-    selector: '[data-tour="nav-videos"]',
-    message: 'Pour regarder les réalisations ou publier une vidéo, touchez « + ».',
+    id: 'publish-story',
+    selector: '[data-tour="publish-story"]',
+    title: 'Publier une story',
+    message: 'Pour partager une story visible 24 h avec photo, vidéo ou texte, touchez « Créer une story ».',
     padding: 6,
-    borderRadius: 9999,
+    borderRadius: 18,
+    autoScroll: true,
   },
   {
-    id: 'entreprises',
-    selector: '[data-tour="nav-entreprises"]',
-    message: 'Pour découvrir les entreprises et quincailleries, touchez « Entreprises ».',
+    id: 'publish-shop',
+    selector: '[data-tour="publish-shop"]',
+    title: 'Publier une boutique',
+    message: 'Pour ouvrir votre boutique et publier vos articles en FCFA, touchez « Créer une boutique ».',
+    padding: 6,
+    borderRadius: 14,
+    autoScroll: true,
+  },
+  {
+    id: 'publish-company',
+    selector: '[data-tour="publish-company"]',
+    title: 'Publier une entreprise',
+    message:
+      'Pour inscrire votre entreprise dans l’annuaire, touchez « Devenez entreprise partenaire ».',
+    padding: 6,
+    borderRadius: 14,
+    autoScroll: true,
+  },
+  {
+    id: 'publish-technician',
+    selector: '[data-tour="publish-technician"]',
+    title: 'Publier un profil technicien',
+    message:
+      'Pour publier votre fiche technicien dans l’annuaire, touchez « Profil & Fiche Technicien ».',
+    signedOutMessage:
+      'Connectez-vous dans « Compte » puis ouvrez « Profil & Fiche Technicien » pour publier votre fiche.',
     padding: 6,
     borderRadius: 16,
-  },
-  {
-    id: 'compte',
-    selector: '[data-tour="nav-compte"]',
-    message: 'Pour gérer vos demandes, messages et profil, touchez « Compte ».',
-    padding: 6,
-    borderRadius: 16,
+    autoScroll: true,
   },
   {
     id: 'notifications',
     selector: '[data-tour="nav-notifications"]',
-    message: 'Pour consulter vos alertes et messages reçus, touchez la cloche.',
+    title: 'Alertes & messages',
+    message: 'Pour voir vos demandes, alertes et messages en direct, touchez la cloche.',
     padding: 6,
     borderRadius: 14,
   },
@@ -149,94 +177,147 @@ const PointingHandIcon: React.FC<{ direction: 'down' | 'up' }> = ({ direction })
 
 interface GuidedTutorialProps {
   open: boolean;
+  isAuthenticated?: boolean;
   onClose: () => void;
-  onStepAction: (stepId: GuidedTutorialStepId) => void;
+  onPrepareStep?: (stepId: GuidedTutorialStepId) => void;
+  onStepAction?: (stepId: GuidedTutorialStepId) => void;
 }
 
 export const GuidedTutorial: React.FC<GuidedTutorialProps> = ({
   open,
+  isAuthenticated = false,
   onClose,
+  onPrepareStep,
   onStepAction,
 }) => {
   const [stepIndex, setStepIndex] = useState(0);
   const [spotlight, setSpotlight] = useState<SpotlightRect | null>(null);
+  const scrolledStepRef = useRef<string | null>(null);
 
   const currentStep = TUTORIAL_STEPS[stepIndex];
   const isLastStep = stepIndex >= TUTORIAL_STEPS.length - 1;
+  const activeMessage =
+    !isAuthenticated && currentStep?.signedOutMessage
+      ? currentStep.signedOutMessage
+      : currentStep?.message || '';
 
   const finishTutorial = useCallback(() => {
     markGuidedTutorialDone();
     setStepIndex(0);
+    scrolledStepRef.current = null;
     onClose();
   }, [onClose]);
 
   const advanceStep = useCallback(
     (triggerAction: boolean) => {
       if (!currentStep) return;
-      if (triggerAction) {
+      if (triggerAction && onStepAction) {
         onStepAction(currentStep.id);
       }
       if (isLastStep) {
         finishTutorial();
         return;
       }
+      setSpotlight(null);
       setStepIndex((prev) => Math.min(prev + 1, TUTORIAL_STEPS.length - 1));
     },
     [currentStep, isLastStep, onStepAction, finishTutorial]
   );
 
-  const measureTarget = useCallback(() => {
-    if (!open || !currentStep) {
-      setSpotlight(null);
-      return;
-    }
-    const target = findVisibleElement(currentStep.selector);
-    if (!target) {
-      setSpotlight(null);
-      return;
-    }
+  const measureTarget = useCallback(
+    (allowScroll = false) => {
+      if (!open || !currentStep) {
+        setSpotlight(null);
+        return false;
+      }
+      const target = findVisibleElement(currentStep.selector);
+      if (!target) {
+        setSpotlight(null);
+        return false;
+      }
 
-    const rect = target.getBoundingClientRect();
-    const pad = currentStep.padding ?? 6;
-    const viewportWidth = window.innerWidth;
-    const viewportHeight = window.innerHeight;
+      if (allowScroll && currentStep.autoScroll && scrolledStepRef.current !== currentStep.id) {
+        const initialRect = target.getBoundingClientRect();
+        const safeTop = 84;
+        const safeBottom = window.innerHeight - 96;
+        if (initialRect.top < safeTop || initialRect.bottom > safeBottom) {
+          target.scrollIntoView({ behavior: 'instant', block: 'center' });
+        }
+        scrolledStepRef.current = currentStep.id;
+      }
 
-    const top = Math.max(4, rect.top - pad);
-    const left = Math.max(4, rect.left - pad);
-    const right = Math.min(viewportWidth - 4, rect.right + pad);
-    const bottom = Math.min(viewportHeight - 4, rect.bottom + pad);
-    const width = Math.max(24, right - left);
-    const height = Math.max(24, bottom - top);
-    const centerX = left + width / 2;
-    const placement: 'above' | 'below' =
-      rect.top + rect.height / 2 > viewportHeight * 0.52 ? 'above' : 'below';
+      const rect = target.getBoundingClientRect();
+      const pad = currentStep.padding ?? 6;
+      const viewportWidth = window.innerWidth;
+      const viewportHeight = window.innerHeight;
 
-    setSpotlight({
-      top,
-      left,
-      width,
-      height,
-      radius: currentStep.borderRadius ?? 16,
-      centerX,
-      placement,
-      viewportWidth,
-      viewportHeight,
-    });
-  }, [open, currentStep]);
+      const top = Math.max(4, rect.top - pad);
+      const left = Math.max(4, rect.left - pad);
+      const right = Math.min(viewportWidth - 4, rect.right + pad);
+      const bottom = Math.min(viewportHeight - 4, rect.bottom + pad);
+      const width = Math.max(24, right - left);
+      const height = Math.max(24, bottom - top);
+      const centerX = left + width / 2;
+
+      const spaceAbove = top;
+      const spaceBelow = viewportHeight - bottom;
+      const placement: 'above' | 'below' =
+        spaceBelow < 210 && spaceAbove > spaceBelow ? 'above' : rect.top + rect.height / 2 > viewportHeight * 0.56 ? 'above' : 'below';
+
+      setSpotlight({
+        top,
+        left,
+        width,
+        height,
+        radius: currentStep.borderRadius ?? 16,
+        centerX,
+        placement,
+        viewportWidth,
+        viewportHeight,
+      });
+      return true;
+    },
+    [open, currentStep]
+  );
 
   useEffect(() => {
     if (!open) {
       setStepIndex(0);
       setSpotlight(null);
+      scrolledStepRef.current = null;
+      return;
     }
-  }, [open]);
+    if (currentStep) {
+      scrolledStepRef.current = null;
+      onPrepareStep?.(currentStep.id);
+    }
+  }, [open, currentStep, onPrepareStep]);
 
   useLayoutEffect(() => {
-    if (!open) return;
-    measureTarget();
+    if (!open || !currentStep) return;
 
-    const rafId = window.requestAnimationFrame(measureTarget);
-    const handleUpdate = () => measureTarget();
+    let attempts = 0;
+    const maxAttempts = 25;
+    const tryMeasure = (allowScroll: boolean) => {
+      const found = measureTarget(allowScroll);
+      return found;
+    };
+
+    tryMeasure(true);
+    const rafId = window.requestAnimationFrame(() => tryMeasure(true));
+    const retryTimer = window.setInterval(() => {
+      attempts += 1;
+      const found = tryMeasure(attempts <= 10);
+      if (found || attempts >= maxAttempts) {
+        if (found) {
+          // One extra settle pass for lazy layout shifts
+          window.requestAnimationFrame(() => measureTarget(false));
+        }
+        window.clearInterval(retryTimer);
+      }
+    }, 110);
+
+    const handleUpdate = () => measureTarget(false);
 
     window.addEventListener('resize', handleUpdate);
     window.addEventListener('scroll', handleUpdate, true);
@@ -244,11 +325,12 @@ export const GuidedTutorial: React.FC<GuidedTutorialProps> = ({
 
     return () => {
       window.cancelAnimationFrame(rafId);
+      window.clearInterval(retryTimer);
       window.removeEventListener('resize', handleUpdate);
       window.removeEventListener('scroll', handleUpdate, true);
       window.visualViewport?.removeEventListener('resize', handleUpdate);
     };
-  }, [open, stepIndex, measureTarget]);
+  }, [open, currentStep, measureTarget]);
 
   useEffect(() => {
     if (!open) return;
@@ -291,7 +373,10 @@ export const GuidedTutorial: React.FC<GuidedTutorialProps> = ({
       cardStyle = {
         left: cardLeft,
         width: cardWidth,
-        bottom: Math.max(16, bottomOffset),
+        bottom: Math.min(
+          Math.max(16, bottomOffset),
+          Math.max(16, spotlight.viewportHeight - 190)
+        ),
       };
       handStyle = {
         left: handCenterX - 20,
@@ -302,7 +387,7 @@ export const GuidedTutorial: React.FC<GuidedTutorialProps> = ({
       cardStyle = {
         left: cardLeft,
         width: cardWidth,
-        top: Math.max(16, topOffset),
+        top: Math.min(Math.max(16, topOffset), Math.max(16, spotlight.viewportHeight - 190)),
       };
       handStyle = {
         left: handCenterX - 20,
@@ -321,7 +406,6 @@ export const GuidedTutorial: React.FC<GuidedTutorialProps> = ({
       {/* Dimmed Backdrop + Spotlight Cutout */}
       {spotlight ? (
         <>
-          {/* Click-shield blocking unintended taps outside the target */}
           <div className="fixed inset-0 bg-transparent" aria-hidden="true" />
 
           {/* Glowing Spotlight Frame with full-screen cutout shadow */}
@@ -347,7 +431,7 @@ export const GuidedTutorial: React.FC<GuidedTutorialProps> = ({
           <button
             type="button"
             onClick={() => advanceStep(true)}
-            aria-label={currentStep.message}
+            aria-label={activeMessage}
             style={{
               position: 'fixed',
               top: spotlight.top,
@@ -401,8 +485,11 @@ export const GuidedTutorial: React.FC<GuidedTutorialProps> = ({
           }
           className="z-[68] rounded-[22px] bg-white dark:bg-[#0F2145] border border-slate-100 dark:border-white/15 shadow-2xl px-6 py-5 text-slate-900 dark:text-white"
         >
-          <p className="text-[16px] leading-snug font-medium text-slate-900 dark:text-white">
-            {currentStep.message}
+          <p className="text-xs font-bold text-[#2563EB] dark:text-[#60A5FA] mb-1">
+            {currentStep.title}
+          </p>
+          <p className="text-[15px] leading-snug font-medium text-slate-900 dark:text-white">
+            {activeMessage}
           </p>
 
           <div className="mt-4 pt-3 border-t border-slate-100 dark:border-white/10 flex items-center justify-between gap-3">

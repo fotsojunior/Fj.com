@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { AdBanner } from './components/AdBanner';
 import { AuthChoiceModal, AuthProviderButtons } from './components/AuthChoiceModal';
+import { AuthOnboardingGate } from './components/AuthOnboardingGate';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { FjChatModal } from './components/FjChatModal';
 import { FloatingHelpWidget } from './components/FloatingHelpWidget';
@@ -92,6 +93,13 @@ import {
   type AppUser as User,
   type OAuthProviderId,
 } from './lib/supabase';
+import {
+  getPendingOnboardingRole,
+  hasCompletedOnboarding,
+  markOnboardingCompleted,
+  setPendingOnboardingRole,
+  type OnboardingRole,
+} from './lib/onboardingRole';
 import {
   SUPABASE_SYNC_EVENT,
   deleteSupabaseNotification,
@@ -339,19 +347,15 @@ export default function App() {
   });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [selectedOnboardingRole, setSelectedOnboardingRole] = useState<OnboardingRole>(
+    () => getPendingOnboardingRole() || 'client'
+  );
+  const [onboardingMode, setOnboardingMode] = useState<
+    'none' | 'role' | 'technician' | 'company'
+  >('none');
+  const [userProfileHydrated, setUserProfileHydrated] = useState(false);
   const [installModalVisible, setInstallModalVisible] = useState(true);
   const [guidedTutorialOpen, setGuidedTutorialOpen] = useState(false);
-
-  useEffect(() => {
-    if (installModalVisible || hasCompletedGuidedTutorial()) return;
-    if (routeView.kind !== 'tab') return;
-    const timer = window.setTimeout(() => {
-      if (!hasCompletedGuidedTutorial()) {
-        setGuidedTutorialOpen(true);
-      }
-    }, 320);
-    return () => window.clearTimeout(timer);
-  }, [installModalVisible, routeView.kind]);
 
   const setActiveTab = useCallback((tab: TabId) => {
     setRouteView({ kind: 'tab', tab });
@@ -397,6 +401,25 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [userAccount, setUserAccount] = useState<UserAccount | null>(null);
+
+  useEffect(() => {
+    if (
+      !currentUser ||
+      !userProfileHydrated ||
+      onboardingMode !== 'none' ||
+      installModalVisible ||
+      hasCompletedGuidedTutorial()
+    ) {
+      return;
+    }
+    if (routeView.kind !== 'tab') return;
+    const timer = window.setTimeout(() => {
+      if (!hasCompletedGuidedTutorial()) {
+        setGuidedTutorialOpen(true);
+      }
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [currentUser, userProfileHydrated, onboardingMode, installModalVisible, routeView.kind]);
   const isAdminAccount = isAuthorizedAdminUser(currentUser);
   const trackedViewName = routeView.kind === 'tab' ? routeView.tab : routeView.kind;
   useUserUsageTracker(currentUser, userAccount, trackedViewName);
@@ -2794,10 +2817,13 @@ export default function App() {
       setNotificationsHydratedState(true);
       setNotificationsOpen(false);
       setLiveAlertNotification(null);
+      setOnboardingMode('none');
+      setUserProfileHydrated(true);
       return;
     }
 
     setNotificationsHydratedState(false);
+    setUserProfileHydrated(false);
 
     let active = true;
     const uid = currentUser.uid;
@@ -2832,6 +2858,7 @@ export default function App() {
           messageItems,
           notifItems,
           favoriteItems,
+          ownCompanyRes,
         ] = await Promise.all([
           fetchMySupabaseProfile(uid),
           fetchMySupabaseTechnician(uid),
@@ -2843,6 +2870,7 @@ export default function App() {
           fetchMySupabaseFjMessages(uid),
           fetchMySupabaseNotifications(uid),
           fetchMySupabaseFavorites(uid),
+          supabase.from('companies').select('id').eq('owner_uid', uid).limit(1),
         ]);
 
         if (!active) return;
@@ -2881,8 +2909,57 @@ export default function App() {
         setNotificationsHydratedState(true);
 
         setFavorites(favoriteItems);
+
+        // Determine post-login onboarding step cleanly
+        const hasTechProfile = Boolean(ownTech);
+        const hasCompanyListing = Boolean(
+          Array.isArray(ownCompanyRes?.data) && ownCompanyRes.data.length > 0
+        );
+        const pendingRole = getPendingOnboardingRole();
+        const doneBefore = hasCompletedOnboarding(uid);
+
+        if (pendingRole === 'technician') {
+          if (hasTechProfile) {
+            markOnboardingCompleted(uid);
+            setOnboardingMode('none');
+          } else {
+            setSelectedOnboardingRole('technician');
+            setOnboardingMode('technician');
+          }
+        } else if (pendingRole === 'company') {
+          if (hasCompanyListing) {
+            markOnboardingCompleted(uid);
+            setOnboardingMode('none');
+          } else {
+            setSelectedOnboardingRole('company');
+            setOnboardingMode('company');
+          }
+        } else if (pendingRole === 'vendor') {
+          markOnboardingCompleted(uid);
+          setOnboardingMode('none');
+          setRouteView({ kind: 'tab', tab: 'boutique' });
+          showToast('Bienvenue ! Créez votre boutique pour vendre en FCFA.');
+        } else if (pendingRole === 'client') {
+          markOnboardingCompleted(uid);
+          setOnboardingMode('none');
+        } else if (
+          doneBefore ||
+          hasTechProfile ||
+          hasCompanyListing ||
+          Boolean(profile?.phone) ||
+          profile?.accountType === 'technician'
+        ) {
+          markOnboardingCompleted(uid);
+          setOnboardingMode('none');
+        } else {
+          setOnboardingMode('role');
+        }
       } catch (err) {
         console.warn('Supabase user collections sync error:', err);
+      } finally {
+        if (active) {
+          setUserProfileHydrated(true);
+        }
       }
     };
 
@@ -3193,11 +3270,88 @@ export default function App() {
     setAuthModalOpen(true);
   }, []);
 
+  const handlePrepareTutorialStep = useCallback((stepId: GuidedTutorialStepId) => {
+    const tabByStep: Record<GuidedTutorialStepId, TabId | null> = {
+      accueil: 'accueil',
+      'publish-media': 'videos',
+      'publish-story': 'videos',
+      'publish-shop': 'boutique',
+      'publish-company': 'entreprises',
+      'publish-technician': 'compte',
+      notifications: null,
+    };
+    const nextTab = tabByStep[stepId];
+    if (nextTab) {
+      setRouteView({ kind: 'tab', tab: nextTab });
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, []);
+
+  const handleTutorialStepAction = useCallback((stepId: GuidedTutorialStepId) => {
+    if (stepId === 'notifications') {
+      setNotificationsOpen(true);
+    }
+  }, []);
+
+  const handleCloseGuidedTutorial = useCallback(() => {
+    setGuidedTutorialOpen(false);
+    setRouteView({ kind: 'tab', tab: 'accueil' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
   const handleSignOut = async () => {
+    setPendingOnboardingRole(null);
     await signOutUser();
     setCurrentUser(null);
+    setOnboardingMode('none');
+    setGuidedTutorialOpen(false);
     showToast('Vous êtes déconnecté.');
   };
+
+  const handleGateSignIn = useCallback(
+    async (provider: OAuthProviderId, role: OnboardingRole) => {
+      setSelectedOnboardingRole(role);
+      setPendingOnboardingRole(role);
+      try {
+        const user =
+          provider === 'apple' ? await signInWithApple() : await signInWithGoogle();
+        if (user) {
+          showToast(`Bienvenue, ${user.displayName || 'membre FJ Cameroun'} !`);
+        }
+      } catch (error) {
+        setPendingOnboardingRole(null);
+        throw new Error(formatOAuthErrorMessage(provider, error));
+      }
+    },
+    []
+  );
+
+  const handleConfirmOnboardingRole = useCallback(
+    async (role: OnboardingRole) => {
+      if (!currentUser) return;
+      setSelectedOnboardingRole(role);
+      if (role === 'technician') {
+        setPendingOnboardingRole('technician');
+        setOnboardingMode('technician');
+        return;
+      }
+      if (role === 'company') {
+        setPendingOnboardingRole('company');
+        setOnboardingMode('company');
+        return;
+      }
+      markOnboardingCompleted(currentUser.uid);
+      setOnboardingMode('none');
+      if (role === 'vendor') {
+        setRouteView({ kind: 'tab', tab: 'boutique' });
+        showToast('Bienvenue ! Créez votre boutique pour vendre en FCFA.');
+      } else {
+        setRouteView({ kind: 'tab', tab: 'accueil' });
+        showToast(`Bienvenue, ${currentUser.displayName || 'membre FJ Cameroun'} !`);
+      }
+    },
+    [currentUser]
+  );
 
   const handleToggleFollow = async (
     targetTechId: string,
@@ -3746,6 +3900,111 @@ export default function App() {
     { id: 'entreprises', label: 'Entreprises', icon: <Building2 className="w-5 h-5" /> },
     { id: 'compte', label: 'Compte', icon: <UserIcon className="w-5 h-5" /> },
   ];
+
+  const isLegalRoute = routeView.kind === 'privacy' || routeView.kind === 'terms';
+
+  if (isLegalRoute && (!currentUser || onboardingMode !== 'none')) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-gradient-to-b dark:from-[#0B1A36] dark:via-[#0F2043] dark:to-[#09152C] dark:text-white p-4 sm:p-6">
+          <div className="max-w-4xl mx-auto">
+            <Suspense
+              fallback={
+                <div className="py-24 flex justify-center">
+                  <div
+                    className="w-8 h-8 rounded-full border-2 border-blue-500 border-t-transparent animate-spin"
+                    aria-label="Chargement..."
+                  />
+                </div>
+              }
+            >
+              <LegalPages
+                mode={routeView.kind}
+                onGoHome={() => setActiveTab('accueil')}
+                onSwitchMode={(next) => openLegalPage(next)}
+                onOpenCookiePrefs={reopenCookieConsentBanner}
+              />
+            </Suspense>
+          </div>
+        </div>
+      </MotionConfig>
+    );
+  }
+
+  if (!authReady || (currentUser && !userProfileHydrated)) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div className="min-h-screen bg-slate-50 dark:bg-[#0B1A36] text-slate-900 dark:text-white flex flex-col items-center justify-center gap-4 p-6">
+          <div className="w-12 h-12 rounded-2xl bg-[#2563EB] flex items-center justify-center shadow-lg shadow-blue-600/25">
+            <HardHat className="w-6 h-6 text-white" />
+          </div>
+          <div
+            className="w-7 h-7 rounded-full border-2 border-[#2563EB] border-t-transparent animate-spin"
+            aria-label="Chargement..."
+          />
+        </div>
+      </MotionConfig>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <AuthOnboardingGate
+          mode="auth"
+          currentUser={null}
+          userAccount={null}
+          selectedRole={selectedOnboardingRole}
+          onSelectRole={setSelectedOnboardingRole}
+          onSignIn={handleGateSignIn}
+          onConfirmRole={handleConfirmOnboardingRole}
+          onChangeMode={setOnboardingMode}
+          onTechnicianCompleted={() => {}}
+          onCompanyCompleted={() => {}}
+          onSignOut={handleSignOut}
+          onOpenLegal={openLegalPage}
+        />
+      </MotionConfig>
+    );
+  }
+
+  if (onboardingMode !== 'none') {
+    return (
+      <MotionConfig reducedMotion="user">
+        <AuthOnboardingGate
+          mode={onboardingMode}
+          currentUser={currentUser}
+          userAccount={userAccount}
+          selectedRole={selectedOnboardingRole}
+          onSelectRole={setSelectedOnboardingRole}
+          onSignIn={handleGateSignIn}
+          onConfirmRole={handleConfirmOnboardingRole}
+          onChangeMode={setOnboardingMode}
+          onTechnicianCompleted={(savedAccount, savedTech) => {
+            setUserAccount(savedAccount);
+            setOwnTechnicianProfile(savedTech);
+            markOnboardingCompleted(currentUser.uid);
+            setOnboardingMode('none');
+            setRouteView({ kind: 'tab', tab: 'accueil' });
+            showToast('Votre fiche technicien est en ligne dans l’annuaire !');
+          }}
+          onCompanyCompleted={(savedAccount, savedCompany) => {
+            setUserAccount(savedAccount);
+            setRemoteCompanies((prev) => [
+              savedCompany,
+              ...prev.filter((c) => c.id !== savedCompany.id),
+            ]);
+            markOnboardingCompleted(currentUser.uid);
+            setOnboardingMode('none');
+            setRouteView({ kind: 'tab', tab: 'entreprises' });
+            showToast('Votre entreprise est inscrite dans l’annuaire !');
+          }}
+          onSignOut={handleSignOut}
+          onOpenLegal={openLegalPage}
+        />
+      </MotionConfig>
+    );
+  }
 
   return (
     <MotionConfig reducedMotion="user">
@@ -5711,18 +5970,10 @@ export default function App() {
       {/* First-Time Guided Spotlight Tutorial */}
       <GuidedTutorial
         open={guidedTutorialOpen}
-        onClose={() => setGuidedTutorialOpen(false)}
-        onStepAction={(stepId: GuidedTutorialStepId) => {
-          if (stepId === 'notifications') {
-            setNotificationsOpen(true);
-            return;
-          }
-          if (stepId === 'videos') {
-            setActiveTab('videos');
-            return;
-          }
-          setActiveTab(stepId);
-        }}
+        isAuthenticated={Boolean(currentUser)}
+        onClose={handleCloseGuidedTutorial}
+        onPrepareStep={handlePrepareTutorialStep}
+        onStepAction={handleTutorialStepAction}
       />
     </div>
     </MotionConfig>

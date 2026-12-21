@@ -344,7 +344,10 @@ export const AccountView: React.FC<AccountViewProps> = ({
 
   if (!currentUser) {
     return (
-      <div className="max-w-lg mx-auto bg-white border border-slate-200 shadow-sm dark:shadow-none dark:bg-[#122449] dark:border-white/10 rounded-3xl p-8 text-center space-y-5">
+      <div
+        data-tour="publish-technician"
+        className="max-w-lg mx-auto bg-white border border-slate-200 shadow-sm dark:shadow-none dark:bg-[#122449] dark:border-white/10 rounded-3xl p-8 text-center space-y-5"
+      >
         <div className="w-16 h-16 rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-600/20 dark:text-blue-400 flex items-center justify-center mx-auto">
           <UserIcon className="w-8 h-8" />
         </div>
@@ -875,6 +878,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
         </button>
         <button
           type="button"
+          data-tour="publish-technician"
           onClick={() => selectSubTab('profile')}
           className={`min-h-[42px] px-4 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
             subTab === 'profile'

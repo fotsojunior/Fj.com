@@ -690,6 +690,7 @@ export const BoutiqueView: React.FC<BoutiqueViewProps> = ({
         <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
           <button
             type="button"
+            data-tour="publish-shop"
             onClick={() => setCreateShopOpen(true)}
             className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white hover:bg-blue-50 border border-blue-200 text-blue-700 dark:bg-[#152B56] dark:hover:bg-[#1D3970] dark:border-blue-400/40 dark:text-blue-200 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-sm dark:shadow-none"
           >
